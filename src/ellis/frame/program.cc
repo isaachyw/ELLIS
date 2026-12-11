@@ -19,6 +19,12 @@ bool is_reload(const stim::CircuitInstruction &inst) {
     return inst.gate_type == GateType::I_ERROR && inst.tag == "reload";
 }
 
+/// The placeholder instructions on which only ELLIS's own tags are allowed (ellis.frame.TAG_CHECKED).
+bool is_tag_checked(GateType g) {
+    return g == GateType::I_ERROR || g == GateType::II_ERROR || g == GateType::MPAD ||
+           g == GateType::HERALDED_ERASE || g == GateType::HERALDED_PAULI_CHANNEL_1;
+}
+
 bool is_pauli_gate(GateType g) {
     return g == GateType::X || g == GateType::Y || g == GateType::Z;
 }
@@ -142,6 +148,10 @@ Program compile(const stim::Circuit &circuit, const uint8_t *reference) {
     prog.kinds.reserve(ops.size());
     for (size_t k = 0; k < ops.size(); k++) {
         const auto &inst = ops[k];
+        if (!inst.tag.empty() && is_tag_checked(inst.gate_type) && !is_loss(inst) && !is_reload(inst)) {
+            reject(k, inst, "unknown tag `" + std::string(inst.tag) + "` on `" +
+                                std::string(stim::GATE_DATA[inst.gate_type].name) + "`");
+        }
         Kind kind;
         if (!classify(inst, kind)) {
             reject(k, inst, "`" + std::string(stim::GATE_DATA[inst.gate_type].name) + "` is not supported by the masked frame");

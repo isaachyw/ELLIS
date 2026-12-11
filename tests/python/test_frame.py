@@ -100,6 +100,23 @@ def test_rejects_unsupported(text):
             mf.validate(stim.Circuit(text))
 
 
+@pytest.mark.parametrize("text", ["R 0\nI_ERROR[los](0.01) 0\nM 0", "R 0\nI_ERROR[LOSS](0.01) 0\nM 0",
+                                  "R 0 1\nII_ERROR[loss](0.01) 0 1\nM 0 1", "R 0\nMPAD[x] 0\nM 0",
+                                  "R 0\nHERALDED_ERASE[x](0.1) 0\nM 0", "R 0\nHERALDED_PAULI_CHANNEL_1[x](0, 0, 0, 0.1) 0\nM 0"])
+def test_rejects_unknown_tags_on_noise_placeholders(text):
+    tag = text.split("[")[1].split("]")[0]
+    with pytest.raises(ValueError, match=f"unknown tag `{tag}`"):
+        mf.validate(stim.Circuit(text))
+    with pytest.raises(ValueError, match=f"unknown tag `{tag}`"):
+        native.MaskFrameSampler(stim.Circuit(text))
+
+
+def test_allows_untagged_placeholders_and_tags_on_other_instructions():
+    c = stim.Circuit("R 0 1\nI_ERROR(0.1) 0\nCX[noiseless] 0 1\nMPAD 0\nM 0 1")
+    mf.validate(c)
+    assert not native.MaskFrameSampler(c, seed=1).sample(10)[0].any()
+
+
 def test_loss_drops_gates_and_heralds():
     plain = stim.Circuit("R 0 1\nX 0\nCX 0 1\nM 0 1\nR 0\nM 0")
     for reload in (False, True):

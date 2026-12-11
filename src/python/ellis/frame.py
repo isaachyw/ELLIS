@@ -26,18 +26,29 @@ UNITARY_2Q = {n for n, g in stim.gate_data().items() if g.is_unitary and g.is_tw
 PAULI_NOISE = {"X_ERROR", "Y_ERROR", "Z_ERROR", "DEPOLARIZE1", "DEPOLARIZE2", "PAULI_CHANNEL_1", "PAULI_CHANNEL_2", "I_ERROR"}
 SUPPORTED = ANNOTATIONS | set(MEAS) | set(RESET) | UNITARY_1Q | UNITARY_2Q | PAULI_NOISE
 
+# The tags ELLIS gives meaning to, by (instruction, tag).  Stim ignores every tag; on these placeholder
+# instructions ELLIS rejects any other tag, so a misspelled marker cannot silently simulate nothing.
+TAGS = {("I_ERROR", "loss"): "loss", ("I_ERROR", "reload"): "reload"}
+TAG_CHECKED = {"I_ERROR", "II_ERROR", "MPAD", "HERALDED_ERASE", "HERALDED_PAULI_CHANNEL_1"}
+
+
+def tag_kind(inst) -> str | None:
+    return TAGS.get((inst.name, inst.tag))
+
 
 def is_loss(inst) -> bool:
-    return inst.name == "I_ERROR" and inst.tag == "loss"
+    return tag_kind(inst) == "loss"
 
 
 def is_reload(inst) -> bool:
-    return inst.name == "I_ERROR" and inst.tag == "reload"
+    return tag_kind(inst) == "reload"
 
 
 def validate(circuit: stim.Circuit) -> None:
     """Raise ValueError if the circuit uses an operation the masked frame cannot simulate exactly."""
     for k, inst in enumerate(circuit.flattened()):
+        if inst.tag and inst.name in TAG_CHECKED and tag_kind(inst) is None:
+            raise ValueError(f"instruction {k} `{inst}`: unknown tag `{inst.tag}` on `{inst.name}`")
         if inst.name in ANNOTATIONS:
             continue
         if is_reload(inst) and len(inst.gate_args_copy()) > 1:

@@ -51,6 +51,12 @@ def test_rejects_non_clifford_operations(method, text):
         ellis.compile_sampler(stim.Circuit(text), method=method)
 
 
+@pytest.mark.parametrize("method", ["auto", *METHODS])
+def test_rejects_a_misspelled_loss_marker(method):
+    with pytest.raises(ValueError, match="unknown tag `los` on `I_ERROR`"):
+        ellis.compile_sampler(stim.Circuit("R 0\nI_ERROR[los](0.01) 0\nM 0"), method=method)
+
+
 def test_auto_certifies_only_the_marked_losses():
     # contextual under PESSIMISTIC (certify's default without markers), but sampling never loses an atom here
     unmarked = stim.Circuit("RX 2\nCX 2 0\nCZ 0 2\nCX 2 0\nMX 1\nCX 1 2\nMX 1")
