@@ -45,7 +45,7 @@ def test_explicit_methods_skip_certify():
 
 
 @pytest.mark.parametrize("method", ["auto", *METHODS])
-@pytest.mark.parametrize("text", ["R 0 1\nMPP X0*X1", "M 0\nCX rec[-1] 1", "R 0\nHERALDED_ERASE(0.1) 0\nM 0"])
+@pytest.mark.parametrize("text", ["R 0 1\nMPP X0*X1", "M 0\nCX rec[-1] 1", "R 0\nHERALDED_ERASE[x](0.1) 0\nM 0"])
 def test_rejects_non_clifford_operations(method, text):
     with pytest.raises(ValueError):
         ellis.compile_sampler(stim.Circuit(text), method=method)
@@ -251,3 +251,34 @@ def test_clifft_online_active_width_stays_small_on_lossy_clifford_circuits():
     program = _clifft.Backend(surface_memory(5, 5, 1e-3, 1e-2), seed=1).program
     stats = program.sample(2000, seed=1, collect_stats=True).stats
     assert stats.strategy == "online" and stats.peak_active_width <= 1
+
+
+def test_pair_loss_loses_both_atoms_and_has_no_clifft_form():
+    c = stim.Circuit("R 0 1 2 3 4 5 6\nII_ERROR[loss2](0.5) 0 1 2 3\nI_ERROR[loss_all](0.2) 4 5 6\nM 0 1 2 3 4 5 6")
+    s = ellis.compile_sampler(c, seed=1)
+    h = s.sample(20000).heralds
+    assert s.method == "frame" and (h[:, 0] == h[:, 1]).all() and (h[:, 2] == h[:, 3]).all()
+    assert (h[:, 4:] == h[:, 4:5]).all()
+    rates = np.array([h[:, 0].mean(), (h[:, 0] & h[:, 2]).mean(), h[:, 4].mean()])
+    assert close(rates, np.array([0.5, 0.25, 0.2]), 20000)
+    for method in ("clifft",):
+        with pytest.raises(ValueError, match="loss2"):
+            ellis.compile_sampler(c, method=method)
+
+
+def test_frame_only_instruction_without_a_proven_reference_raises():
+    with pytest.raises(ValueError, match="runs only on the masked frame"):
+        ellis.compile_sampler(CONTEXTUAL + stim.Circuit("II_ERROR[loss2](0.1) 0 1"))
+    assert ellis.compile_sampler(CONTEXTUAL + stim.Circuit("II_ERROR[loss2](0.1) 0 1"), method="frame").method == "frame"
+
+
+def test_heralded_errors_skip_lost_targets_and_match_stim_without_loss():
+    c = stim.Circuit("R 0 1\nI_ERROR[loss](1) 0\nHERALDED_ERASE(1) 0 1\nHERALDED_PAULI_CHANNEL_1(0, 1, 0, 0) 0 1\nM 0 1")
+    r = ellis.compile_sampler(c, seed=1).sample(2000)
+    assert (r.measurements[:, :4] == [0, 1, 0, 1]).all() and (r.heralds[:, :4] == 0).all()
+    n = 40000
+    plain = stim.Circuit("RX 0\nR 1\nCX 0 1\nHERALDED_ERASE(0.2) 0\nHERALDED_PAULI_CHANNEL_1(0.05, 0.1, 0.15, 0.2) 1\n"
+                         "DEPOLARIZE1(0.1) 0\nCX 0 1\nH 0\nM 0 1")
+    a = ellis.compile_sampler(plain, seed=2).sample(n).measurements
+    b = plain.compile_sampler(seed=3).sample(n)
+    assert close(a.mean(0), b.mean(0), n) and close((a[:, 2] ^ a[:, 3]).mean(), (b[:, 2] ^ b[:, 3]).mean(), n)

@@ -118,6 +118,7 @@ def test_initial_state_loses_atoms_at_the_start():
     ("R 0 1\nCZ 0 1\nM 0", {"classifier": CLASSIFY, "gate_partner_effects": {"leaked": noncomp.PartnerEffect(pauli=(0.1, 0, 0))}}, "leaked"),
     ("R 0\nLOSS(0.1) 0\nM 0", {}, "classifier"),
     ("R 0 1\nMPP X0*X1", {}, "MPP"),
+    ("R 0\nHERALDED_ERASE(0.1) 0\nM 0", {}, "HERALDED_ERASE"),
 ])
 def test_from_clifft_rejects(text, kwargs, match):
     with pytest.raises(ValueError, match=match):
@@ -137,3 +138,10 @@ def test_to_clifft_flattens_repeat_blocks():
     text, kwargs = ellis.to_clifft(c)
     assert "REPEAT" not in text and stim.Circuit(text.replace("LOSS", "I_ERROR[loss]")).num_measurements == 6
     noncomp.compile(text, noncomp.Model(**kwargs), execution="online").sample(10, seed=1)
+
+
+@pytest.mark.parametrize("text", ["II_ERROR[loss2](0.1) 0 1", "I_ERROR[loss_all](0.1) 0 1", "HERALDED_ERASE(0.1) 0",
+                                  "HERALDED_PAULI_CHANNEL_1(0, 0.1, 0, 0) 0"])
+def test_to_clifft_rejects_frame_only_instructions(text):
+    with pytest.raises(ValueError, match="runs only on the masked frame"):
+        ellis.to_clifft(stim.Circuit(f"R 0 1\n{text}\nM 0 1"))

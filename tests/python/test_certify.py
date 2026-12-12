@@ -246,7 +246,6 @@ def test_reload_markers(marker):
     "R 0 1\nMPP X0*X1\nM 0 1",
     "R 0 1\nMZZ 0 1\nM 0 1",
     "R 0 1\nSPP X0*Z1\nM 0 1",
-    "R 0\nHERALDED_ERASE(0.1) 0\nM 0",
 ])
 def test_operations_outside_assumption_i_stop_early(text):
     c = stim.Circuit(text)
@@ -257,6 +256,9 @@ def test_operations_outside_assumption_i_stop_early(text):
 def test_pauli_noise_is_inside_the_assumptions():
     c = stim.Circuit("R 0 1\nPAULI_CHANNEL_1(0.1, 0, 0) 0\nE(0.1) X0 Z1\nCX 0 1\nM 0 1")
     assert frame_css(c, EVERY).verdict == "frame-css"
+    heralded = stim.Circuit("R 0 1\nHERALDED_ERASE(0.1) 0\nHERALDED_PAULI_CHANNEL_1(0.1, 0, 0, 0) 1\nCX 0 1\nM 0 1")
+    cert = certify(heralded, EVERY)
+    assert (cert.verdict, cert.method) == ("proven", "frame-css") and not cert.reference[:2].any()
 
 
 def _noiseless(c):
@@ -431,3 +433,11 @@ def test_partner_paulis_and_correlated_errors_keep_the_reference():
     noisy_c = with_partner_paulis(c) + stim.Circuit("E(0.1) X0 Z1\nELSE_CORRELATED_ERROR(0.2) Y2")
     a, b = certify(c), certify(noisy_c)
     assert (b.verdict, b.method) == ("proven", "frame-css") and (a.reference == b.reference).all()
+
+
+def test_pair_loss_keeps_the_reference():
+    c = surface_memory(5, 5, 1e-3, 1e-3)
+    pairs = stim.Circuit(str(c).replace("I_ERROR[loss]", "II_ERROR[loss2]"))
+    a, b = certify(c), certify(pairs)
+    assert (b.verdict, b.method) == ("proven", "frame-css") and (a.reference == b.reference).all()
+    assert len(loss_locations(pairs, MARKED)) == len(loss_locations(c, MARKED))

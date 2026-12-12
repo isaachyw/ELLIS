@@ -28,8 +28,21 @@ bool is_loss_interaction(const stim::CircuitInstruction &inst) {
     return inst.gate_type == GateType::II_ERROR && inst.tag == "loss_interaction";
 }
 
+bool is_loss2(const stim::CircuitInstruction &inst) {
+    return inst.gate_type == GateType::II_ERROR && inst.tag == "loss2";
+}
+
+bool is_loss_all(const stim::CircuitInstruction &inst) {
+    return inst.gate_type == GateType::I_ERROR && inst.tag == "loss_all";
+}
+
+/// Loss markers: removed from the default reference circuit.
+bool is_loss_marker(const stim::CircuitInstruction &inst) {
+    return is_loss(inst) || is_loss2(inst) || is_loss_all(inst) || is_reload(inst);
+}
+
 bool is_marker(const stim::CircuitInstruction &inst) {
-    return is_loss(inst) || is_reload(inst) || is_loss_check(inst) || is_loss_interaction(inst);
+    return is_loss_marker(inst) || is_loss_check(inst) || is_loss_interaction(inst);
 }
 
 /// The placeholder instructions on which only ELLIS's own tags are allowed (ellis.frame.TAG_CHECKED).
@@ -57,10 +70,13 @@ bool classify(const stim::CircuitInstruction &inst, Kind &kind) {
             kind = Kind::SKIP;
             return true;
         case GateType::II_ERROR:
-            kind = is_loss_interaction(inst) ? Kind::LOSS_INTERACTION : Kind::SKIP;
+            kind = is_loss_interaction(inst) ? Kind::LOSS_INTERACTION : is_loss2(inst) ? Kind::LOSS2 : Kind::SKIP;
             return true;
         case GateType::I_ERROR:
-            kind = is_loss(inst) ? Kind::LOSS : is_reload(inst) ? Kind::RELOAD : Kind::SKIP;
+            kind = is_loss(inst)       ? Kind::LOSS
+                   : is_loss_all(inst) ? Kind::LOSS_ALL
+                   : is_reload(inst)   ? Kind::RELOAD
+                                       : Kind::SKIP;
             return true;
         case GateType::DETECTOR:
         case GateType::OBSERVABLE_INCLUDE:
@@ -142,10 +158,10 @@ bool classify(const stim::CircuitInstruction &inst, Kind &kind) {
             kind = Kind::MPAD;
             return true;
         case GateType::HERALDED_ERASE:
-            if (!is_loss_check(inst)) {
-                return false;
-            }
-            kind = Kind::LOSS_CHECK;
+            kind = is_loss_check(inst) ? Kind::LOSS_CHECK : Kind::HERALDED;
+            return true;
+        case GateType::HERALDED_PAULI_CHANNEL_1:
+            kind = Kind::HERALDED;
             return true;
         case GateType::DEPOLARIZE2:
             kind = Kind::DEPOLARIZE2;
@@ -186,8 +202,9 @@ Program compile(const stim::Circuit &circuit, const uint8_t *reference, LostRead
         if (!classify(inst, kind)) {
             reject(k, inst, "`" + std::string(stim::GATE_DATA[inst.gate_type].name) + "` is not supported by the masked frame");
         }
-        if (kind == Kind::LOSS && inst.args.size() != 1) {
-            reject(k, inst, "`I_ERROR[loss]` takes exactly one probability");
+        if ((kind == Kind::LOSS || kind == Kind::LOSS2 || kind == Kind::LOSS_ALL) && inst.args.size() != 1) {
+            reject(k, inst, "`" + std::string(stim::GATE_DATA[inst.gate_type].name) + "[" + std::string(inst.tag) +
+                                "]` takes exactly one probability");
         }
         if (kind == Kind::RELOAD && inst.args.size() > 1) {
             reject(k, inst, "`I_ERROR[reload]` takes at most one probability");
@@ -232,7 +249,7 @@ Program compile(const stim::Circuit &circuit, const uint8_t *reference, LostRead
         // stays: Stim's reference reads its slots as 0, the value the engine XORs with the lost bit.
         stim::Circuit stripped;
         for (const auto &inst : ops) {
-            if (!is_loss(inst) && !is_reload(inst) && !is_pauli_gate(inst.gate_type)) {
+            if (!is_loss_marker(inst) && !is_pauli_gate(inst.gate_type)) {
                 stripped.safe_append(inst);
             }
         }

@@ -63,12 +63,18 @@ def random_partner_noise(rng, c, n):
         c.append("ELSE_CORRELATED_ERROR", [stim.target_y(int(rng.integers(n)))], [1])
 
 
-def random_circuit(rng, n=4, depth=14, reload_markers=False, loss_checks=False, partner_noise=False):
+HERALDED_ERRORS = ["HERALDED_ERASE(1)", "HERALDED_ERASE(0)", "HERALDED_PAULI_CHANNEL_1(0, 0, 0, 1)",
+                   "HERALDED_PAULI_CHANNEL_1(1, 0, 0, 0)", "HERALDED_PAULI_CHANNEL_1(0, 0, 1, 0)"]
+
+
+def random_circuit(rng, n=4, depth=14, reload_markers=False, loss_checks=False, partner_noise=False, heralded=False):
     one, two = sorted(mf.UNITARY_1Q), sorted(mf.UNITARY_2Q)
     c = stim.Circuit()
     for _ in range(depth):
         if reload_markers and rng.random() < 0.2:
             c.append("I_ERROR", [int(rng.integers(n))], tag="reload")
+        if heralded and rng.random() < 0.25:
+            c += stim.Circuit(f"{HERALDED_ERRORS[int(rng.integers(len(HERALDED_ERRORS)))]} {int(rng.integers(n))}")
         if partner_noise and rng.random() < 0.3:
             random_partner_noise(rng, c, n)
         if loss_checks and rng.random() < 0.2:
@@ -151,6 +157,14 @@ def test_lost_partner_paulis_and_correlated_errors_match_stim(simd_width, batch_
         assert native_matches_stim(c, losses, t, simd_width, batch_size), (str(c), losses)
 
 
+def test_heralded_errors_match_stim_under_loss():
+    rng = np.random.default_rng(19)
+    for t in range(150):
+        c = random_circuit(rng, reload_markers=t % 3 == 0, heralded=True)
+        losses = random_losses(rng, c, 0, 4)
+        assert native_matches_stim(c, losses, t, 0, 0), (str(c), losses)
+
+
 @pytest.mark.parametrize("lost", [(0.5, 0.6, 0.0), (1.0, 0.0), (-0.1, 0.1, 1.0)])
 def test_readout_must_be_a_distribution(lost):
     with pytest.raises(ValueError, match="sum to 1"):
@@ -160,7 +174,7 @@ def test_readout_must_be_a_distribution(lost):
             native.MaskFrameSampler(stim.Circuit("M 0"), lost_readout=lost)
 
 
-@pytest.mark.parametrize("text", ["M 0\nCX rec[-1] 1", "MPP X0*X1", "HERALDED_ERASE(0.1) 0",
+@pytest.mark.parametrize("text", ["M 0\nCX rec[-1] 1", "MPP X0*X1", "R 0 1\nII_ERROR[loss2](0.1, 0.1) 0 1\nM 0",
                                   "R 0\nHERALDED_ERASE[herald_loss_event](0.1) 0\nM 0", "R 0 1\nII_ERROR[loss_interaction](0.1) 0 1\nM 0",
                                   "R 0 1\nII_ERROR[loss_interaction](0.5, 0.5, 0.5) 0 1\nM 0",
                                   "I_ERROR[reload](0.5, 0.5) 0\nM 0", "R 0\nM 0\nOBSERVABLE_INCLUDE(0) X0"])

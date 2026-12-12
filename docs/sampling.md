@@ -19,13 +19,15 @@ r.detectors.shape    # (1000000, ceil(num_detectors / 8))
 
 ## Circuits
 
-The input is a `stim.Circuit`. `compile_sampler` flattens it, so `REPEAT` blocks are allowed. Four tagged
-instructions add loss, reload, loss checks, and lost-partner noise. Stim parses them, treats the loss check as an
-erasure that never happens, and treats the others as no-ops.
+The input is a `stim.Circuit`. `compile_sampler` flattens it, so `REPEAT` blocks are allowed. Tagged
+instructions add loss, correlated loss, reload, loss checks, and lost-partner noise. Stim parses them, treats the loss
+check as an erasure that never happens, and treats the others as no-ops.
 
 | Instruction | Meaning |
 | --- | --- |
 | `I_ERROR[loss](p) q...` | Each atom `q` is lost with probability `p`. |
+| `II_ERROR[loss2](p) a b...` | Each pair `a b` is lost together with probability `p`: both atoms or neither. Frame only. |
+| `I_ERROR[loss_all](p) q...` | All targets are lost together with probability `p`: every atom or none. Frame only. |
 | `I_ERROR[reload](p) q...` | Each empty slot `q` gets a fresh atom in \|0> with probability `p` (default 1). A present atom is left alone. |
 | `HERALDED_ERASE[herald_loss_event](0) q...` | Adds one measurement per target: 1 if `q` is lost at this point, 0 if it is present. Its herald is 0. The probability must be 0. |
 | `II_ERROR[loss_interaction](px, py, pz) src dst...` | For each pair, in shots where `src` is lost and `dst` is present, applies X, Y, or Z to `dst` with probabilities `px`, `py`, `pz`. Write it after the gate whose lost operand disturbs the partner. |
@@ -46,16 +48,21 @@ Supported operations:
 
 - Every unitary one- and two-qubit Clifford gate Stim knows.
 - `X_ERROR`, `Y_ERROR`, `Z_ERROR`, `DEPOLARIZE1`, `DEPOLARIZE2`, `PAULI_CHANNEL_1`, `PAULI_CHANNEL_2`, `I_ERROR`, and `II_ERROR`. An untagged `I_ERROR` or `II_ERROR` does nothing.
+- `HERALDED_ERASE` and `HERALDED_PAULI_CHANNEL_1`, untagged. On a lost target they apply no Pauli and record herald bit 0. Frame only.
 - `E` and `ELSE_CORRELATED_ERROR`. A term on a lost target has no effect, and the other terms apply. Whether each link of the chain fires does not depend on loss. This is Clifft's rule.
 - `R`, `RX`, `RY`, `M`, `MX`, `MY`, `MR`, `MRX`, and `MRY`, with an optional flip probability and inverted targets (`M !q`).
 - `MPAD`, `DETECTOR`, `OBSERVABLE_INCLUDE`, `QUBIT_COORDS`, `SHIFT_COORDS`, and `TICK`.
 
-A tag other than `I_ERROR[loss]`, `I_ERROR[reload]`, `HERALDED_ERASE[herald_loss_event]`, or
-`II_ERROR[loss_interaction]` on `I_ERROR`,
+A tag other than `I_ERROR[loss]`, `I_ERROR[loss_all]`, `I_ERROR[reload]`, `II_ERROR[loss2]`,
+`II_ERROR[loss_interaction]`, or `HERALDED_ERASE[herald_loss_event]` on `I_ERROR`,
 `II_ERROR`, `MPAD`, `HERALDED_ERASE`, or `HERALDED_PAULI_CHANNEL_1` raises `ValueError`, so a misspelled marker such as `I_ERROR[los]` cannot run a
 loss-free simulation. Tags on other instructions, such as `CX[noiseless]`, are allowed and ignored.
 
-`compile_sampler` raises `ValueError` on anything else, including `MPP`, an untagged `HERALDED_ERASE`, classically controlled
+"Frame only" instructions have no Clifft form, so only the masked frame samples them. With `method="auto"`, a circuit
+that contains one and has no reference proven exact raises `ValueError` instead of routing to Clifft. `method="frame"`
+still samples it with Stim's unverified reference, and `method="clifft"` raises.
+
+`compile_sampler` raises `ValueError` on anything else, including `MPP`, classically controlled
 gates (`CX rec[-1] q`), and sweep bits. The check is `ellis.frame.validate`.
 
 ## `ellis.compile_sampler`
@@ -120,7 +127,7 @@ b = ellis.compile_sampler(circuit, certificate=cert, seed=2)
 
 | Exception | When |
 | --- | --- |
-| `ValueError` | `circuit` uses an unsupported operation or an unknown tag on a noise placeholder, or `method` is not one of the three values. |
+| `ValueError` | `circuit` uses an unsupported operation or an unknown tag on a noise placeholder, a frame-only instruction would route to Clifft, or `method` is not one of the three values. |
 
 ## `ellis.Sampler`
 
@@ -203,7 +210,7 @@ exchange keyword arguments rather than a `Model`, because a built `Model` keeps 
 initial state in C++, where Python cannot read them back.
 
 `to_clifft` writes the same text and model as the Clifft route above. It flattens `REPEAT` blocks and drops tags
-other than ELLIS's markers.
+other than ELLIS's markers. It raises `ValueError` on frame-only instructions.
 
 `from_clifft` reads Clifft text that ELLIS can sample exactly:
 
@@ -223,6 +230,7 @@ other than ELLIS's markers.
 `from_clifft` raises `ValueError`, naming the construct and its line where it has one, on:
 
 - `LEAKAGE`, `LEAKAGE_INTERACTION`, `HERALD_LEAKAGE_EVENT`, `READOUT_NOISE`, and `EXP_VAL`.
+- `HERALDED_ERASE` and `HERALDED_PAULI_CHANNEL_1`, which Clifft does not run.
 - Non-Clifford gates, and anything else Stim cannot parse.
 - A transition matrix of any other shape, a transition the model does not define, and an `initial_state` with weight on `e` or a leaked level.
 - A classifier whose `g` or `e` column is not the identity (readout confusion).

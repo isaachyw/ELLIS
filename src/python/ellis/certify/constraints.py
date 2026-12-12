@@ -97,7 +97,8 @@ def _pattern(slots):
 
 # ------------------------------------------------------------------ exact sign constraints
 def _noiseless(circuit: stim.Circuit) -> stim.Circuit:
-    """Drop noise channels and measurement-flip probabilities (keeps inverted targets and MPAD)."""
+    """Drop noise channels and measurement-flip probabilities (keeps inverted targets and MPAD).  Heralded errors become
+    `MPAD 0`: their bits are 0 without noise."""
     # Appending (name, targets_copy(), args) makes Stim probe every target with a throwing pybind11 cast, which is slow
     # where C++ unwinding is (macOS).  Append the instruction itself, or its text, instead.
     lines = []
@@ -106,7 +107,9 @@ def _noiseless(circuit: stim.Circuit) -> stim.Circuit:
         gd = stim.gate_data(inst.name)
         if gd.is_noisy_gate and not gd.produces_measurements:
             continue
-        if not gd.produces_measurements or not inst.gate_args_copy():
+        if inst.name in mf.HERALDED:
+            lines.append("MPAD " + " ".join("0" * len(inst.targets_copy())))
+        elif not gd.produces_measurements or not inst.gate_args_copy():
             lines.append(str(inst))
         else:
             tag = f"[{inst.tag}]" if inst.tag else ""

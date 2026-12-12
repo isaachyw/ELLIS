@@ -6,7 +6,8 @@ The C++ engine (ellis._core.MaskFrameSampler) simulates it with a Stim frame who
 sample of every C_s (ellis.certify decides this).  A lost qubit is frozen: nothing touches its frame again, and its
 readouts are heralded and filled with a uniformly random placeholder bit (Clifft's convention).
 
-Loss instruction: `I_ERROR[loss](p) q...` (ppvm spelling; Stim parses and ignores it).
+Loss instruction: `I_ERROR[loss](p) q...` (ppvm spelling; Stim parses and ignores it).  Correlated loss:
+`II_ERROR[loss2](p) a b...` loses each pair together and `I_ERROR[loss_all](p) q...` every target together.
 Loss check: `HERALDED_ERASE[herald_loss_event](0) q...` records one bit per target, 1 where q is lost and 0 where it
 is present, with no herald (Clifft's `HERALD_LOSS_EVENT`).  Stim reads it as an erasure that never happens, so its
 bits are 0 in Stim's reference sample; Stim's `detector_error_model()` needs `approximate_disjoint_errors=True`.
@@ -32,12 +33,15 @@ UNITARY_2Q = {n for n, g in stim.gate_data().items() if g.is_unitary and g.is_tw
 PAULI_NOISE = {"X_ERROR", "Y_ERROR", "Z_ERROR", "DEPOLARIZE1", "DEPOLARIZE2", "PAULI_CHANNEL_1", "PAULI_CHANNEL_2", "I_ERROR",
                "II_ERROR", "E", "ELSE_CORRELATED_ERROR"}
 CORRELATED = {"E", "ELSE_CORRELATED_ERROR"}
-SUPPORTED = ANNOTATIONS | set(MEAS) | set(RESET) | UNITARY_1Q | UNITARY_2Q | PAULI_NOISE
+HERALDED = {"HERALDED_ERASE", "HERALDED_PAULI_CHANNEL_1"}  # untagged: masked, a lost target gets no Pauli and herald 0
+SUPPORTED = ANNOTATIONS | set(MEAS) | set(RESET) | UNITARY_1Q | UNITARY_2Q | PAULI_NOISE | HERALDED
 
 # The tags ELLIS gives meaning to, by (instruction, tag).  Stim ignores every tag; on these placeholder
 # instructions ELLIS rejects any other tag, so a misspelled marker cannot silently simulate nothing.
 TAGS = {("I_ERROR", "loss"): "loss", ("I_ERROR", "reload"): "reload", ("HERALDED_ERASE", "herald_loss_event"): "loss_check",
-        ("II_ERROR", "loss_interaction"): "loss_interaction"}
+        ("II_ERROR", "loss_interaction"): "loss_interaction", ("II_ERROR", "loss2"): "loss2",
+        ("I_ERROR", "loss_all"): "loss_all"}
+LOSS_KINDS = {"loss", "loss2", "loss_all"}
 TAG_CHECKED = {"I_ERROR", "II_ERROR", "MPAD", "HERALDED_ERASE", "HERALDED_PAULI_CHANNEL_1"}
 
 
@@ -46,7 +50,8 @@ def tag_kind(inst) -> str | None:
 
 
 def is_loss(inst) -> bool:
-    return tag_kind(inst) == "loss"
+    """A loss marker of any kind: independent, pairwise, or all targets together."""
+    return tag_kind(inst) in LOSS_KINDS
 
 
 def is_reload(inst) -> bool:
@@ -59,6 +64,11 @@ def is_loss_check(inst) -> bool:
 
 def is_loss_interaction(inst) -> bool:
     return tag_kind(inst) == "loss_interaction"
+
+
+def is_frame_only(inst) -> bool:
+    """Runs only on the masked frame: Clifft has no correlated loss and no HERALDED_ERASE / HERALDED_PAULI_CHANNEL_1."""
+    return tag_kind(inst) in ("loss2", "loss_all") or (inst.name in HERALDED and not inst.tag)
 
 
 @dataclass(frozen=True)
@@ -82,14 +92,15 @@ class Readout:
 HERALDED_COIN = Readout()  # the default: a lost readout is a heralded uniformly random bit
 
 
-def lower_loss_checks(circuit: stim.Circuit) -> stim.Circuit:
-    """The flattened circuit with each loss check written as `MPAD 0` per target, one instruction for one, so loss
-    patterns keep their instruction indices.  The masked frame writes a check's bits itself and the reference reads 0
-    there, so for certification a check is a record slot fixed to 0."""
+def lower_heralds(circuit: stim.Circuit) -> stim.Circuit:
+    """The flattened circuit with each loss check, HERALDED_ERASE and HERALDED_PAULI_CHANNEL_1 written as `MPAD 0` per
+    target, one instruction for one, so loss patterns keep their instruction indices.  The masked frame writes their
+    bits itself and the reference reads 0 there, so for certification each is a record slot fixed to 0 (an erasure's
+    Pauli is noise, which the frame carries)."""
     flat = circuit.flattened()
-    if not any(is_loss_check(inst) for inst in flat):
+    if not any(inst.name in HERALDED for inst in flat):
         return flat
-    return stim.Circuit("\n".join("MPAD " + " ".join("0" * len(inst.targets_copy())) if is_loss_check(inst) else str(inst)
+    return stim.Circuit("\n".join("MPAD " + " ".join("0" * len(inst.targets_copy())) if inst.name in HERALDED else str(inst)
                                   for inst in flat))
 
 
@@ -100,6 +111,8 @@ def validate(circuit: stim.Circuit) -> None:
             raise ValueError(f"instruction {k} `{inst}`: unknown tag `{inst.tag}` on `{inst.name}`")
         if inst.name in ANNOTATIONS:
             continue
+        if is_loss(inst) and len(inst.gate_args_copy()) != 1:
+            raise ValueError(f"instruction {k} `{inst}`: `{inst.name}[{inst.tag}]` takes exactly one probability")
         if is_reload(inst) and len(inst.gate_args_copy()) > 1:
             raise ValueError(f"instruction {k} `{inst}`: `I_ERROR[reload]` takes at most one probability")
         if is_loss_interaction(inst) and not (len(args := inst.gate_args_copy()) == 3 and min(args) >= 0 and sum(args) <= 1):
@@ -129,7 +142,9 @@ def explicit_lossy_circuit(circuit: stim.Circuit, losses, readout: Readout = HER
     keeps its layout.  A reload marker on an empty slot becomes `R q`; a loss check becomes `MPAD 1` for a lost
     target and `MPAD 0` for a present one; `II_ERROR[loss_interaction](px, py, pz) src dst` becomes
     `PAULI_CHANNEL_1(px, py, pz) dst` where src is lost and dst present; a lost target of `E` or
-    `ELSE_CORRELATED_ERROR` moves to an unmeasured ancilla, so the chain keeps its terms."""
+    `ELSE_CORRELATED_ERROR` moves to an unmeasured ancilla, so the chain keeps its terms; an untagged HERALDED_ERASE or
+    HERALDED_PAULI_CHANNEL_1 becomes `MPAD 0` for a lost target and stays as it is for a present one.  Loss markers of
+    every kind do nothing: `losses` says what is lost."""
     # Built as text and parsed once: Stim's Circuit.append(name, targets, args) is slow where C++ unwinding is (macOS).
     anc = circuit.num_qubits
     p1 = readout.placeholder()
@@ -153,12 +168,15 @@ def explicit_lossy_circuit(circuit: stim.Circuit, losses, readout: Readout = HER
             dst = [b for a, b in zip(qs[::2], qs[1::2]) if a in lost and b not in lost]
             if dst:
                 out.append(f"PAULI_CHANNEL_1({','.join(map(repr, args))}) {' '.join(map(str, dst))}")
+        elif name in HERALDED:
+            out += ["MPAD 0" if q in lost else f"{head} {q}" for q in qs]
         elif name in CORRELATED:
             terms = [text if t.value not in lost else f"{text[0]}{anc + 1}" for t, text in zip(targets, str(inst).split(" ")[1:])]
             out.append(f"{head} {' '.join(terms)}")
-        elif name in ANNOTATIONS or is_loss(inst):
-            if name != "I_ERROR":
-                out.append(str(inst))
+        elif name in ANNOTATIONS:
+            out.append(str(inst))
+        elif is_loss(inst):
+            pass
         elif name in MEAS:
             for t, text in zip(targets, str(inst).split(" ")[1:]):
                 if t.value in lost:

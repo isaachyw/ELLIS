@@ -95,7 +95,7 @@ def certify(
     workers > 1 computes the search's constraints in that many processes.
     spot_check optionally checks up to that many loss patterns after a static proof without gauge corrections;
     zero skips these additional checks."""
-    given, circuit = circuit, mf.lower_loss_checks(circuit)
+    given, circuit = circuit, mf.lower_heralds(circuit)
     model = circuit_model(circuit) if model is None else model
 
     def family(**kw):

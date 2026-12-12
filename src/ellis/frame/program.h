@@ -23,6 +23,9 @@ enum class Kind : uint8_t {
     RELOAD,           // I_ERROR[reload](p): each empty target slot gets a fresh atom in |0> with probability p (default 1)
     LOSS_CHECK,       // HERALDED_ERASE[herald_loss_event](0): records 1 where the target is lost, 0 where present
     LOSS_INTERACTION, // II_ERROR[loss_interaction](px, py, pz) src dst: the Pauli channel on dst where src is lost
+    LOSS2,            // II_ERROR[loss2](p) a b: each pair is lost together with probability p
+    LOSS_ALL,         // I_ERROR[loss_all](p) q...: every target is lost together with probability p
+    HERALDED,         // HERALDED_ERASE / HERALDED_PAULI_CHANNEL_1 with lost targets masked (no Pauli, herald bit 0)
 };
 
 /// What a lost atom's readout records: 0 with probability p0, 1 with p1, and with probability herald a heralded
