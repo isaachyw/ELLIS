@@ -19,15 +19,16 @@ r.detectors.shape    # (1000000, ceil(num_detectors / 8))
 
 ## Circuits
 
-The input is a `stim.Circuit`. `compile_sampler` flattens it, so `REPEAT` blocks are allowed. Three tagged
-instructions add loss, reload, and loss checks. Stim parses them and treats the first two as no-ops and the third as
-an erasure that never happens.
+The input is a `stim.Circuit`. `compile_sampler` flattens it, so `REPEAT` blocks are allowed. Four tagged
+instructions add loss, reload, loss checks, and lost-partner noise. Stim parses them, treats the loss check as an
+erasure that never happens, and treats the others as no-ops.
 
 | Instruction | Meaning |
 | --- | --- |
 | `I_ERROR[loss](p) q...` | Each atom `q` is lost with probability `p`. |
 | `I_ERROR[reload](p) q...` | Each empty slot `q` gets a fresh atom in \|0> with probability `p` (default 1). A present atom is left alone. |
 | `HERALDED_ERASE[herald_loss_event](0) q...` | Adds one measurement per target: 1 if `q` is lost at this point, 0 if it is present. Its herald is 0. The probability must be 0. |
+| `II_ERROR[loss_interaction](px, py, pz) src dst...` | For each pair, in shots where `src` is lost and `dst` is present, applies X, Y, or Z to `dst` with probabilities `px`, `py`, `pz`. Write it after the gate whose lost operand disturbs the partner. |
 
 A loss check is Clifft's `HERALD_LOSS_EVENT`. Stim counts its bits as measurements, so `DETECTOR` and
 `OBSERVABLE_INCLUDE` can read them, and its noiseless reference sample reads them as 0. Stim's
@@ -44,11 +45,13 @@ Both routes give a lost atom the same semantics (gate drop):
 Supported operations:
 
 - Every unitary one- and two-qubit Clifford gate Stim knows.
-- `X_ERROR`, `Y_ERROR`, `Z_ERROR`, `DEPOLARIZE1`, `DEPOLARIZE2`, `PAULI_CHANNEL_1`, `PAULI_CHANNEL_2`, and `I_ERROR`. An untagged `I_ERROR` does nothing.
+- `X_ERROR`, `Y_ERROR`, `Z_ERROR`, `DEPOLARIZE1`, `DEPOLARIZE2`, `PAULI_CHANNEL_1`, `PAULI_CHANNEL_2`, `I_ERROR`, and `II_ERROR`. An untagged `I_ERROR` or `II_ERROR` does nothing.
+- `E` and `ELSE_CORRELATED_ERROR`. A term on a lost target has no effect, and the other terms apply. Whether each link of the chain fires does not depend on loss. This is Clifft's rule.
 - `R`, `RX`, `RY`, `M`, `MX`, `MY`, `MR`, `MRX`, and `MRY`, with an optional flip probability and inverted targets (`M !q`).
 - `MPAD`, `DETECTOR`, `OBSERVABLE_INCLUDE`, `QUBIT_COORDS`, `SHIFT_COORDS`, and `TICK`.
 
-A tag other than `I_ERROR[loss]`, `I_ERROR[reload]`, or `HERALDED_ERASE[herald_loss_event]` on `I_ERROR`,
+A tag other than `I_ERROR[loss]`, `I_ERROR[reload]`, `HERALDED_ERASE[herald_loss_event]`, or
+`II_ERROR[loss_interaction]` on `I_ERROR`,
 `II_ERROR`, `MPAD`, `HERALDED_ERASE`, or `HERALDED_PAULI_CHANNEL_1` raises `ValueError`, so a misspelled marker such as `I_ERROR[los]` cannot run a
 loss-free simulation. Tags on other instructions, such as `CX[noiseless]`, are allowed and ignored.
 
@@ -179,6 +182,7 @@ installed with ELLIS.
 
 - `I_ERROR[loss](p)` becomes `LOSS(p)`.
 - `HERALDED_ERASE[herald_loss_event](0)` becomes `HERALD_LOSS_EVENT`.
+- `II_ERROR[loss_interaction](px, py, pz)` becomes `LOSS_INTERACTION(px, py, pz)`.
 - `I_ERROR[reload](p)` becomes a named `LEVEL_TRANSITION` that moves the `lost` level to `g` with probability `p`. All other entries of the transition matrix are 0. In Clifft a diagonal 1 is a jump onto the same level, which would collapse a present atom.
 - Tags are removed from other instructions, because Clifft accepts tags only on `LEVEL_TRANSITION`.
 - The model uses the classifier `[[1,0,0,0,p0], [0,1,0,0,p1], [0,0,1,1,herald]]`, with `(p0, p1, herald)` from the `Readout`. The third row heralds a readout of a leaked level. The model sets `reset_restores_lost=False`.
@@ -207,6 +211,8 @@ other than ELLIS's markers.
 | --- | --- |
 | `LOSS(p) q` | `I_ERROR[loss](p) q` |
 | `HERALD_LOSS_EVENT q` | `HERALDED_ERASE[herald_loss_event](0) q` |
+| `LOSS_INTERACTION(px, py, pz) src dst` | `II_ERROR[loss_interaction](px, py, pz) src dst` |
+| `gate_partner_effects={"lost": PartnerEffect(pauli=...)}`, and `interactions` rules with `source_status="lost"` | `II_ERROR[loss_interaction]` after every two-qubit Clifford gate, in each direction, with the rule's Pauli where a rule matches the gate and source operand, before any hooked transition |
 | `LEVEL_TRANSITION[name] q`, with `T[lost][g] = T[lost][e] = p` and every other entry 0 | `I_ERROR[loss](p) q` |
 | `LEVEL_TRANSITION[name] q`, with `T[g][lost] = p` and every other entry 0 | `I_ERROR[reload](p) q` |
 | a transition whose key names a gate, such as `"CZ"` | the marker after every such gate, on its targets |
@@ -220,7 +226,7 @@ other than ELLIS's markers.
 - Non-Clifford gates, and anything else Stim cannot parse.
 - A transition matrix of any other shape, a transition the model does not define, and an `initial_state` with weight on `e` or a leaked level.
 - A classifier whose `g` or `e` column is not the identity (readout confusion).
-- A nonzero `gate_partner_effects` entry, and any `interactions`.
+- A nonzero `"leaked"` partner effect or rule, and spreading from a lost atom.
 - Loss in a circuit with readouts but no classifier, as Clifft itself does.
 - Anything `ellis.frame.validate` rejects, such as `MPP` or classically controlled gates.
 

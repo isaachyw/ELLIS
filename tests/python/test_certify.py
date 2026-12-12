@@ -412,3 +412,22 @@ def test_loss_checks_keep_a_contradiction():
     c = stim.Circuit("RX 2\nCX 2 0\nI_ERROR[loss](0.1) 2 0\nCZ 0 2\nI_ERROR[loss](0.1) 0 2\nCX 2 0\n"
                      "I_ERROR[loss](0.1) 2 0\nMX 1\nCX 1 2\nI_ERROR[loss](0.1) 1 2\nMX 1")
     assert certify(with_loss_checks(c)).verdict == "contextual"
+
+
+def with_partner_paulis(c, p=0.01):
+    """`c` with a lost-partner Pauli channel in both directions after each loss marker on a pair."""
+    out = stim.Circuit()
+    for inst in c.flattened():
+        out.append(inst)
+        if mf.is_loss(inst) and len(inst.targets_copy()) % 2 == 0:
+            qs = [t.value for t in inst.targets_copy()]
+            out.append("II_ERROR", [q for a, b in zip(qs[::2], qs[1::2]) for q in (a, b, b, a)], [p / 3] * 3,
+                       tag="loss_interaction")
+    return out
+
+
+def test_partner_paulis_and_correlated_errors_keep_the_reference():
+    c = surface_memory(5, 5, 1e-3, 1e-3)
+    noisy_c = with_partner_paulis(c) + stim.Circuit("E(0.1) X0 Z1\nELSE_CORRELATED_ERROR(0.2) Y2")
+    a, b = certify(c), certify(noisy_c)
+    assert (b.verdict, b.method) == ("proven", "frame-css") and (a.reference == b.reference).all()
