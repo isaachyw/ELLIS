@@ -175,7 +175,7 @@ The Clifft route uses `clifft.noncomp` 0.13.0 in `execution="online"` mode, whic
 circuit one shot at a time, so it needs no reference. `ellis-qec` depends on `clifft>=0.13,<0.14`, so Clifft is
 installed with ELLIS.
 
-`ellis._clifft` translates the circuit before handing it to Clifft:
+`ellis._clifft` translates the circuit with `ellis.to_clifft` before handing it to Clifft:
 
 - `I_ERROR[loss](p)` becomes `LOSS(p)`.
 - `HERALDED_ERASE[herald_loss_event](0)` becomes `HERALD_LOSS_EVENT`.
@@ -185,6 +185,49 @@ installed with ELLIS.
 
 Clifft reports raw detector and observable parities. `ellis._clifft` XORs them with constants computed once from
 Stim, so both routes report the same convention.
+
+## `ellis.to_clifft` and `ellis.from_clifft`
+
+```python
+text, model_kwargs = ellis.to_clifft(circuit, readout=ellis.Readout())
+circuit, readout = ellis.from_clifft(text, **model_kwargs)
+```
+
+`to_clifft` returns Clifft text and the keyword arguments of `clifft.noncomp.Model`, so
+`noncomp.Model(**model_kwargs)` builds the model. `from_clifft` takes the same keyword arguments. Both directions
+exchange keyword arguments rather than a `Model`, because a built `Model` keeps its transitions, classifier, and
+initial state in C++, where Python cannot read them back.
+
+`to_clifft` writes the same text and model as the Clifft route above. It flattens `REPEAT` blocks and drops tags
+other than ELLIS's markers.
+
+`from_clifft` reads Clifft text that ELLIS can sample exactly:
+
+| Clifft | ELLIS |
+| --- | --- |
+| `LOSS(p) q` | `I_ERROR[loss](p) q` |
+| `HERALD_LOSS_EVENT q` | `HERALDED_ERASE[herald_loss_event](0) q` |
+| `LEVEL_TRANSITION[name] q`, with `T[lost][g] = T[lost][e] = p` and every other entry 0 | `I_ERROR[loss](p) q` |
+| `LEVEL_TRANSITION[name] q`, with `T[g][lost] = p` and every other entry 0 | `I_ERROR[reload](p) q` |
+| a transition whose key names a gate, such as `"CZ"` | the marker after every such gate, on its targets |
+| `initial_state` with weight only on `g` and `lost` | `I_ERROR[loss](p_lost)` on every qubit at the start |
+| `reset_restores_lost=True` | `I_ERROR[reload]` before every reset; `MR`, `MRX`, and `MRY` split into readout, reload, and reset |
+| the classifier's `lost` column | the returned `Readout` |
+
+`from_clifft` raises `ValueError`, naming the construct and its line where it has one, on:
+
+- `LEAKAGE`, `LEAKAGE_INTERACTION`, `HERALD_LEAKAGE_EVENT`, `READOUT_NOISE`, and `EXP_VAL`.
+- Non-Clifford gates, and anything else Stim cannot parse.
+- A transition matrix of any other shape, a transition the model does not define, and an `initial_state` with weight on `e` or a leaked level.
+- A classifier whose `g` or `e` column is not the identity (readout confusion).
+- A nonzero `gate_partner_effects` entry, and any `interactions`.
+- Loss in a circuit with readouts but no classifier, as Clifft itself does.
+- Anything `ellis.frame.validate` rejects, such as `MPP` or classically controlled gates.
+
+It also raises wherever `noncomp.Model(**model_kwargs)` raises, because it builds the model first.
+
+`ellis.from_clifft(*ellis.to_clifft(circuit, readout))` returns the flattened circuit and the readout. The circuit
+loses tags other than ELLIS's markers, and `I_ERROR[reload](1)` comes back as `I_ERROR[reload]`.
 
 ## Performance
 
