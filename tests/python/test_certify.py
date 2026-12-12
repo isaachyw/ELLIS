@@ -11,7 +11,8 @@ from ellis.certify import (MARKED, PESSIMISTIC, LossModel, certify, check_refere
 from ellis._core import MaskFrameSampler
 from ellis.check_exact import mark_losses, same_distribution
 from ellis.gf2 import Span, to_ints
-from ellis.noise import noisy
+from ellis.noise import noisy, surface_memory
+from test_frame import with_loss_checks
 
 from ellis import frame as mf
 
@@ -395,3 +396,19 @@ def test_circuit_without_loss_locations_is_all_prefix():
     # no two-qubit gate, so no loss can happen under 2q: the fused last instruction does not end a prefix
     c = stim.Circuit("RX 0\nMX 0\nSQRT_Y 0 0")
     assert frame_css(c, LossModel(reload="anywhere")).verdict == "frame-css"
+
+
+def test_loss_checks_keep_the_reference_and_read_zero():
+    c = surface_memory(5, 5, 1e-3, 1e-3)
+    checked = with_loss_checks(c)
+    a, b = certify(c), certify(checked)
+    assert (a.verdict, b.verdict, b.method) == ("proven", "proven", "frame-css")
+    slot = np.concatenate([[mf.is_loss_check(inst)] * len(inst.targets_copy()) for inst in checked
+                           if inst.name == "MPAD" or stim.gate_data(inst.name).produces_measurements])
+    assert slot.sum() > 0 and not b.reference[slot].any() and (b.reference[~slot] == a.reference).all()
+
+
+def test_loss_checks_keep_a_contradiction():
+    c = stim.Circuit("RX 2\nCX 2 0\nI_ERROR[loss](0.1) 2 0\nCZ 0 2\nI_ERROR[loss](0.1) 0 2\nCX 2 0\n"
+                     "I_ERROR[loss](0.1) 2 0\nMX 1\nCX 1 2\nI_ERROR[loss](0.1) 1 2\nMX 1")
+    assert certify(with_loss_checks(c)).verdict == "contextual"

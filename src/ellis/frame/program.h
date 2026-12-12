@@ -21,6 +21,13 @@ enum class Kind : uint8_t {
     PAULI_CHANNEL_2,  // likewise
     LOSS,             // I_ERROR[loss](p): each target is lost with probability p
     RELOAD,           // I_ERROR[reload](p): each empty target slot gets a fresh atom in |0> with probability p (default 1)
+    LOSS_CHECK,       // HERALDED_ERASE[herald_loss_event](0): records 1 where the target is lost, 0 where present
+};
+
+/// What a lost atom's readout records: 0 with probability p0, 1 with p1, and with probability herald a heralded
+/// uniformly random placeholder bit.  The three sum to 1; the default is the heralded coin.
+struct LostReadout {
+    double p0 = 0, p1 = 0, herald = 1;
 };
 
 struct Program {
@@ -30,10 +37,11 @@ struct Program {
     std::vector<uint8_t> reference;  // the reference record (0/1 per measurement)
     std::vector<uint8_t> detector_flip;    // XORed into detectors / observables, so that detection events keep
     std::vector<uint8_t> observable_flip;  // Stim's convention (relative to Stim's own reference sample)
+    LostReadout lost_readout;
 };
 
 /// Flattens and validates `circuit`.  `reference` (num_measurements bytes, or null) overrides the default
 /// reference: Stim's reference sample of the circuit without loss instructions and without Pauli gates.
-Program compile(const stim::Circuit &circuit, const uint8_t *reference);
+Program compile(const stim::Circuit &circuit, const uint8_t *reference, LostReadout lost_readout = {});
 
 }  // namespace maskframe

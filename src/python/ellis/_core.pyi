@@ -17,6 +17,7 @@ class MaskFrameSampler:
         seed: int | None = None,
         batch_size: int = 0,
         simd_width: int = 0,
+        lost_readout: tuple[float, float, float] = (0.0, 0.0, 1.0),
     ) -> None: ...
     def sample(
         self, shots: int, *, bit_packed: bool = False, threads: int = 1
@@ -26,6 +27,8 @@ class MaskFrameSampler:
     def batch_size(self) -> int: ...
     @property
     def reference(self) -> np.ndarray: ...
+    @property
+    def lost_readout(self) -> tuple[float, float, float]: ...
     @property
     def num_qubits(self) -> int: ...
     @property

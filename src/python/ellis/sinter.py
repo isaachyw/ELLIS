@@ -11,6 +11,8 @@ and the decoder for the task's detector error model, which Stim builds without l
 worker certifies each task's circuit once, however many times sinter recompiles the task.  Everything else is
 sinter's own StimThenDecodeSampler: postselection, discards, error classification.  Extra custom counts:
 `shots_with_loss` (shots with at least one heralded readout).
+The task's detector error model comes from Stim; a circuit with loss checks needs Stim's
+`approximate_disjoint_errors=True`, which sinter already passes.
 """
 import collections
 import functools
@@ -23,6 +25,7 @@ import stim
 from sinter._decoding._stim_then_decode_sampler import _compile_decoder_with_disk_fallback, classify_discards_and_errors
 
 from ellis.certify import MARKED, Certificate, certify
+from ellis.frame import HERALDED_COIN, Readout
 from ellis.sampler import compile_sampler
 
 
@@ -32,19 +35,21 @@ def _certificate(circuit_text: str) -> Certificate:
 
 
 class MaskedFrameThenDecodeSampler(sinter.Sampler):
-    def __init__(self, decoder: sinter.Decoder, tmp_dir: pathlib.Path | None = None):
+    def __init__(self, decoder: sinter.Decoder, tmp_dir: pathlib.Path | None = None, readout: Readout = HERALDED_COIN):
         self.decoder = decoder
         self.tmp_dir = tmp_dir
+        self.readout = readout
 
     def compiled_sampler_for_task(self, task: sinter.Task) -> sinter.CompiledSampler:
-        return _CompiledMaskedFrameThenDecodeSampler(self.decoder, task, self.tmp_dir)
+        return _CompiledMaskedFrameThenDecodeSampler(self.decoder, task, self.tmp_dir, self.readout)
 
 
 class _CompiledMaskedFrameThenDecodeSampler(sinter.CompiledSampler):
-    def __init__(self, decoder: sinter.Decoder, task: sinter.Task, tmp_dir: pathlib.Path | None):
+    def __init__(self, decoder: sinter.Decoder, task: sinter.Task, tmp_dir: pathlib.Path | None, readout: Readout):
         self.task = task
         self.compiled_decoder = _compile_decoder_with_disk_fallback(decoder, task, tmp_dir)
-        self.sampler = compile_sampler(task.circuit, certificate=_certificate(str(task.circuit)))  # seeded from the OS
+        self.sampler = compile_sampler(task.circuit, certificate=_certificate(str(task.circuit)),  # seeded from the OS
+                                       readout=readout)
         self.num_obs = task.circuit.num_observables
 
     def sample(self, suggested_shots: int) -> sinter.AnonTaskStats:
@@ -67,6 +72,7 @@ class _CompiledMaskedFrameThenDecodeSampler(sinter.CompiledSampler):
                                     seconds=time.monotonic() - t0, custom_counts=custom_counts)
 
 
-def masked(decoder: sinter.Decoder, tmp_dir: pathlib.Path | None = None) -> MaskedFrameThenDecodeSampler:
-    """A sinter.Sampler: masked-frame sampling (with loss) followed by `decoder`."""
-    return MaskedFrameThenDecodeSampler(decoder, tmp_dir)
+def masked(decoder: sinter.Decoder, tmp_dir: pathlib.Path | None = None,
+           readout: Readout = HERALDED_COIN) -> MaskedFrameThenDecodeSampler:
+    """A sinter.Sampler: masked-frame sampling (with loss, lost readouts following `readout`) followed by `decoder`."""
+    return MaskedFrameThenDecodeSampler(decoder, tmp_dir, readout)

@@ -28,12 +28,34 @@ def close(a, b, n, sigmas=5):
     return bool((np.abs(a - b) < sigmas * se).all())
 
 
-def random_circuit(rng, n=4, depth=14, reload_markers=False):
+def with_loss_checks(c):
+    """`c` flattened, with a loss check of each loss marker's targets right after the marker.  Detectors and
+    observables are rewritten to read the same measurements as before."""
+    lines, new_index, old, new = [], [], 0, 0
+    for inst in c.flattened():
+        if inst.name in ("DETECTOR", "OBSERVABLE_INCLUDE"):
+            recs = [f"rec[{new_index[old + t.value] - new}]" for t in inst.targets_copy()]
+            args = inst.gate_args_copy()
+            lines.append(inst.name + (f"({','.join(map(repr, args))})" if args else "") + " " + " ".join(recs))
+            continue
+        lines.append(str(inst))
+        k = inst.num_measurements
+        new_index += range(new, new + k)
+        old, new = old + k, new + k
+        if mf.is_loss(inst):
+            lines.append("HERALDED_ERASE[herald_loss_event](0) " + " ".join(str(t.value) for t in inst.targets_copy()))
+            new += len(inst.targets_copy())
+    return stim.Circuit("\n".join(lines))
+
+
+def random_circuit(rng, n=4, depth=14, reload_markers=False, loss_checks=False):
     one, two = sorted(mf.UNITARY_1Q), sorted(mf.UNITARY_2Q)
     c = stim.Circuit()
     for _ in range(depth):
         if reload_markers and rng.random() < 0.2:
             c.append("I_ERROR", [int(rng.integers(n))], tag="reload")
+        if loss_checks and rng.random() < 0.2:
+            c.append("HERALDED_ERASE", [int(q) for q in rng.integers(0, n, rng.integers(1, 3))], [0], tag="herald_loss_event")
         r = rng.random()
         if r < 0.3:                                   # repeated targets allowed, e.g. `S 1 1`
             c.append(str(rng.choice(one)), [int(q) for q in rng.integers(0, n, rng.integers(1, 4))])
@@ -90,7 +112,30 @@ def test_repeated_targets_inversions_and_mpad():
     assert mf.explicit_lossy_circuit(c, {}).reference_sample().tolist() == [1, 1, 0, 0]
 
 
+@pytest.mark.parametrize("lost", [(1, 0, 0), (0, 1, 0)])
+def test_loss_checks_and_deterministic_lost_readouts_match_stim(lost):
+    rng = np.random.default_rng(13)
+    for t in range(100):
+        c = random_circuit(rng, reload_markers=t % 3 == 0, loss_checks=True)
+        losses = random_losses(rng, c, 0, 3)
+        ex = mf.explicit_lossy_circuit(c, losses, mf.Readout(lost))
+        ref = mf.strip_loss(mf.explicit_lossy_circuit(c, losses)).reference_sample()
+        n = c.num_measurements + 64
+        s = native.MaskFrameSampler(mark_losses(c, losses), reference=ref, seed=t, lost_readout=lost)
+        assert same_distribution(s.sample(n)[0], ex.compile_sampler(seed=t).sample(n)), (str(c), losses)
+
+
+@pytest.mark.parametrize("lost", [(0.5, 0.6, 0.0), (1.0, 0.0), (-0.1, 0.1, 1.0)])
+def test_readout_must_be_a_distribution(lost):
+    with pytest.raises(ValueError, match="sum to 1"):
+        mf.Readout(lost)
+    if len(lost) == 3:
+        with pytest.raises(ValueError, match="sum to 1"):
+            native.MaskFrameSampler(stim.Circuit("M 0"), lost_readout=lost)
+
+
 @pytest.mark.parametrize("text", ["M 0\nCX rec[-1] 1", "MPP X0*X1", "HERALDED_ERASE(0.1) 0",
+                                  "R 0\nHERALDED_ERASE[herald_loss_event](0.1) 0\nM 0",
                                   "I_ERROR[reload](0.5, 0.5) 0\nM 0", "R 0\nM 0\nOBSERVABLE_INCLUDE(0) X0"])
 def test_rejects_unsupported(text):
     with pytest.raises(ValueError):
