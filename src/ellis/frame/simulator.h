@@ -284,10 +284,20 @@ struct MaskedFrameSimulator : stim::FrameSimulator<W> {
     /// a uniformly random placeholder bit (its frame is never read again).  BASIS: 0 = X, 1 = Y, 2 = Z.
     template <int BASIS, bool RESET>
     void measure(const stim::CircuitInstruction &inst) {
+        if (prog.lost_readout.herald >= 1) {
+            measure<BASIS, RESET, true>(inst);
+        } else {
+            measure<BASIS, RESET, false>(inst);
+        }
+    }
+
+    /// COIN: the lost readout is the heralded coin, the default.  A compile-time choice, so the default loop is the
+    /// one from before Readout existed (a runtime branch here cost about 1% of throughput).
+    template <int BASIS, bool RESET, bool COIN>
+    void measure(const stim::CircuitInstruction &inst) {
         auto &record = this->m_record;
         record.reserve_noisy_space_for_results(inst, this->rng);  // measurement-flip noise
         const size_t n = words();
-        const bool coin = prog.lost_readout.herald >= 1;
         for (auto t : inst.targets) {
             const size_t q = t.qubit_value();
             if constexpr (BASIS == 1) {
@@ -300,7 +310,7 @@ struct MaskedFrameSimulator : stim::FrameSimulator<W> {
             const Word *__restrict a = alive_table[q].ptr_simd;
             Word *__restrict out = record.storage[record.stored].ptr_simd;
             Word *__restrict h = keep_heralds ? herald_table[num_results].ptr_simd : nullptr;
-            if (coin) {
+            if constexpr (COIN) {
                 for (size_t w = 0; w < n; w++) {
                     out[w] ^= (v[w] & a[w]) | a[w].andnot(r[w]);
                     if (h != nullptr) {
