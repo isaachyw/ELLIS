@@ -25,11 +25,12 @@ tableau reference.
 
 ## Loss instructions
 
-ELLIS reads Stim circuits and adds four tagged instructions. Stim parses them all.
+ELLIS reads Stim circuits and adds tagged instructions for loss. Stim parses them all.
 
 | Instruction                 | Meaning                                                                                                           |
 | --------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `I_ERROR[loss](p) q...`   | Each atom `q` is lost with probability `p`. Its later gates are dropped and its readouts become fair coins.   |
+| `II_ERROR[loss2](p) a b`, `I_ERROR[loss_all](p) q...` | Correlated loss: each pair, or all targets, lost together. Masked frame only. |
 | `I_ERROR[reload](p) q...` | Each empty slot `q` gets a fresh atom in \|0> with probability `p` (default 1). A present atom is left alone. |
 | `HERALDED_ERASE[herald_loss_event](0) q...` | Records one bit per atom `q`: 1 if it is lost at this point, 0 if not. |
 | `II_ERROR[loss_interaction](px, py, pz) src dst` | Where `src` is lost and `dst` is present, applies X, Y, or Z to `dst`. |

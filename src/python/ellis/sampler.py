@@ -87,7 +87,8 @@ def compile_sampler(circuit: stim.Circuit, *, method: Literal["auto", "frame", "
     loss-free circuit, which is unverified (for speed comparisons).  method="clifft" always samples with Clifft.
     seed: seed of the sampler's random stream (None: from the OS); each sample call continues it.
     readout: what a lost qubit's readout records (default: a heralded uniformly random bit); see ellis.frame.Readout.
-    Raises ValueError for an operation outside Clifford gates, Pauli noise, resets and single-qubit measurements."""
+    Raises ValueError for an operation outside Clifford gates, Pauli noise, resets and single-qubit measurements, and
+    for a frame-only instruction (correlated loss, HERALDED_ERASE, HERALDED_PAULI_CHANNEL_1) that would route to Clifft."""
     if method not in ("auto", *_BACKENDS):
         raise ValueError(f"method must be 'auto', 'frame' or 'clifft', not {method!r}")
     circuit = circuit.flattened()
@@ -96,6 +97,9 @@ def compile_sampler(circuit: stim.Circuit, *, method: Literal["auto", "frame", "
         if certificate is None:
             certificate = certify(circuit, **{"model": MARKED, **(certify_options or {})})
         method, reason = route(certificate)
+        if method == "clifft" and (first := next((inst for inst in circuit if mf.is_frame_only(inst)), None)):
+            raise ValueError(f"`{first}` runs only on the masked frame, but no reference is proven exact for it ({reason}); "
+                             "method='frame' samples it with an unverified reference")
     else:
         reason = f"method={method!r} requested"
     return Sampler(circuit, method, reason, certificate, readout, _BACKENDS[method](circuit, certificate, seed, readout))

@@ -171,8 +171,6 @@ OUTSIDE_I = [
     "R 0 1\nMZZ 0 1\nM 0 1",
     "R 0 1\nSPP X0*Z1\nM 0 1",
     "R 0 1\nSPP_DAG Y0\nM 0 1",
-    "R 0\nHERALDED_ERASE(0.1) 0\nM 0",
-    "R 0\nHERALDED_PAULI_CHANNEL_1(0.1, 0, 0, 0) 0\nM 0",
 ]
 INSIDE_I = """QUBIT_COORDS(0, 0) 0
 R 0 1

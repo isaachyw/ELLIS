@@ -24,7 +24,8 @@ from clifft import noncomp
 from ellis import frame as mf
 
 G, E, LEAK_G, LEAK_E, LOST = range(5)  # Clifft's levels
-REJECTED = {"LEAKAGE", "LEAKAGE_INTERACTION", "HERALD_LEAKAGE_EVENT", "READOUT_NOISE", "EXP_VAL"}
+REJECTED = {"LEAKAGE", "LEAKAGE_INTERACTION", "HERALD_LEAKAGE_EVENT", "READOUT_NOISE", "EXP_VAL",
+            "HERALDED_ERASE", "HERALDED_PAULI_CHANNEL_1"}  # the last two: Clifft does not run them
 _LINE = re.compile(r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)(?:\[([^\]]*)\])?(?:\(([^)]*)\))?(.*)$")
 
 
@@ -51,6 +52,8 @@ def to_clifft(circuit: stim.Circuit, readout: mf.Readout = mf.HERALDED_COIN) -> 
     for inst in circuit.flattened():
         targets, args = inst.targets_copy(), inst.gate_args_copy()
         qs = " ".join(str(t.value) for t in targets)
+        if mf.is_frame_only(inst):
+            raise ValueError(f"`{inst}` has no Clifft form: it runs only on the masked frame")
         if mf.is_loss(inst):
             lines.append(f"LOSS({args[0]!r}) {qs}")
         elif mf.is_loss_check(inst):

@@ -117,7 +117,16 @@ struct MaskedFrameSimulator : stim::FrameSimulator<W> {
                 pauli_channel_2(inst);
                 return;
             case Kind::LOSS:
-                loss(inst);
+                loss<1>(inst);
+                return;
+            case Kind::LOSS2:
+                loss<2>(inst);
+                return;
+            case Kind::LOSS_ALL:
+                loss<0>(inst);
+                return;
+            case Kind::HERALDED:
+                heralded(inst);
                 return;
             case Kind::RELOAD:
                 reload(inst);
@@ -507,6 +516,31 @@ struct MaskedFrameSimulator : stim::FrameSimulator<W> {
         }
     }
 
+    /// HERALDED_ERASE(p) / HERALDED_PAULI_CHANNEL_1: stim::FrameSimulator's own update, then each herald is kept only
+    /// where its target is present.  A lost target's Pauli lands on a frame nothing reads again.  The reference bit
+    /// is XORed in, so the output reads the herald whatever the reference.
+    void heralded(const stim::CircuitInstruction &inst) {
+        if (inst.gate_type == stim::GateType::HERALDED_ERASE) {
+            this->do_HERALDED_ERASE(inst);
+        } else {
+            this->do_HERALDED_PAULI_CHANNEL_1(inst);
+        }
+        const size_t n = words(), nt = inst.targets.size();
+        auto &record = this->m_record;
+        for (size_t k = 0; k < nt; k++) {
+            Word *__restrict out = record.storage[record.stored - nt + k].ptr_simd;
+            const Word *__restrict a = alive_table[inst.targets[k].qubit_value()].ptr_simd;
+            const Word ref = prog.reference[num_results] ? ~Word() : Word();
+            for (size_t w = 0; w < n; w++) {
+                out[w] = (out[w] & a[w]) ^ ref;
+            }
+            if (keep_heralds) {
+                herald_table[num_results].clear();
+            }
+            num_results++;
+        }
+    }
+
     /// Uniform integer in [0, n), exactly (Lemire's nearly divisionless rejection).
     MASKFRAME_INLINE uint64_t uniform_below(uint64_t n) {
         unsigned __int128 m = (unsigned __int128)this->rng() * n;
@@ -519,14 +553,17 @@ struct MaskedFrameSimulator : stim::FrameSimulator<W> {
         return (uint64_t)(m >> 64);
     }
 
-    /// I_ERROR[loss](p): each (target, shot) is lost with probability p.  Losing is idempotent, so instead
-    /// of a Bernoulli trial per (target, shot) this drops Poisson(n λ) uniformly random hits, λ = -ln(1 - p):
-    /// each (target, shot) is then hit at least once, independently, with probability 1 - e^-λ = p exactly,
+    /// I_ERROR[loss](p), II_ERROR[loss2](p), I_ERROR[loss_all](p): consecutive groups of `group` targets (1, 2, or
+    /// all of them) are lost together, each (group, shot) with probability p.  Losing is idempotent, so instead
+    /// of a Bernoulli trial per (group, shot) this drops Poisson(n λ) uniformly random hits, λ = -ln(1 - p):
+    /// each (group, shot) is then hit at least once, independently, with probability 1 - e^-λ = p exactly,
     /// and a hit costs one random integer instead of a logarithm (the cost of a geometric gap).
+    template <size_t GROUP>  // 0: all targets.  A compile-time group keeps I_ERROR[loss]'s hit loop a single store.
     void loss(const stim::CircuitInstruction &inst) {
         const double p = inst.args[0];
         const auto &targets = inst.targets;
-        if (!(p > 0)) {
+        const size_t group = GROUP ? GROUP : targets.size();
+        if (!(p > 0) || targets.empty()) {
             return;
         }
         if (p >= 1) {
@@ -535,15 +572,18 @@ struct MaskedFrameSimulator : stim::FrameSimulator<W> {
             }
             return;
         }
-        const uint64_t n = (uint64_t)targets.size() << log_batch;
+        const uint64_t n = (uint64_t)(targets.size() / group) << log_batch;
         std::poisson_distribution<uint64_t> hits(-std::log1p(-p) * (double)n);
         uint64_t k = hits(this->rng);
         const uint64_t shot_mask = this->batch_size - 1;
         uint64_t *alive = alive_table.data.u64;
         const size_t row_u64 = alive_table.num_simd_words_minor * (W / 64);
         auto lose = [&](uint64_t s) {
-            const uint64_t shot = s & shot_mask;
-            alive[targets[s >> log_batch].data * row_u64 + (shot >> 6)] &= ~(uint64_t{1} << (shot & 63));
+            const uint64_t shot = s & shot_mask, bit = ~(uint64_t{1} << (shot & 63));
+            const size_t first = (size_t)(s >> log_batch) * group;
+            for (size_t j = first; j < first + group; j++) {
+                alive[targets[j].data * row_u64 + (shot >> 6)] &= bit;
+            }
         };
         if (n > UINT32_MAX) {
             for (; k > 0; k--) {
