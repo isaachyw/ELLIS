@@ -37,9 +37,13 @@ Both routes give a lost atom the same semantics (gate drop):
 Supported operations:
 
 - Every unitary one- and two-qubit Clifford gate Stim knows.
-- `X_ERROR`, `Y_ERROR`, `Z_ERROR`, `DEPOLARIZE1`, `DEPOLARIZE2`, `PAULI_CHANNEL_1`, `PAULI_CHANNEL_2`, and `I_ERROR`. An `I_ERROR` without the `loss` or `reload` tag does nothing.
+- `X_ERROR`, `Y_ERROR`, `Z_ERROR`, `DEPOLARIZE1`, `DEPOLARIZE2`, `PAULI_CHANNEL_1`, `PAULI_CHANNEL_2`, and `I_ERROR`. An untagged `I_ERROR` does nothing.
 - `R`, `RX`, `RY`, `M`, `MX`, `MY`, `MR`, `MRX`, and `MRY`, with an optional flip probability and inverted targets (`M !q`).
 - `MPAD`, `DETECTOR`, `OBSERVABLE_INCLUDE`, `QUBIT_COORDS`, `SHIFT_COORDS`, and `TICK`.
+
+A tag other than `loss` or `reload` on `I_ERROR`, `II_ERROR`, `MPAD`, `HERALDED_ERASE`, or
+`HERALDED_PAULI_CHANNEL_1` raises `ValueError`, so a misspelled marker such as `I_ERROR[los]` cannot run a
+loss-free simulation. Tags on other instructions, such as `CX[noiseless]`, are allowed and ignored.
 
 `compile_sampler` raises `ValueError` on anything else, including `MPP`, `HERALDED_ERASE`, classically controlled
 gates (`CX rec[-1] q`), and sweep bits. The check is `ellis.frame.validate`.
@@ -90,7 +94,7 @@ b = ellis.compile_sampler(circuit, certificate=cert, seed=2)
 
 | Exception | When |
 | --- | --- |
-| `ValueError` | `circuit` uses an unsupported operation, or `method` is not one of the three values. |
+| `ValueError` | `circuit` uses an unsupported operation or an unknown tag on a noise placeholder, or `method` is not one of the three values. |
 
 ## `ellis.Sampler`
 

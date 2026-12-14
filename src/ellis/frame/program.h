@@ -10,7 +10,7 @@
 namespace maskframe {
 
 enum class Kind : uint8_t {
-    SKIP,             // annotations, identities, I_ERROR without the `loss` or `reload` tag
+    SKIP,             // annotations, identities, untagged I_ERROR
     STIM,             // stim::FrameSimulator::do_gate unchanged: single-qubit Cliffords and noise, resets,
                       // detectors, observables.  A lost qubit's frame is never read again, so these need no mask.
     PAULI,            // X / Y / Z gates flip the frame (the reference is computed without them)
