@@ -117,13 +117,13 @@ struct MaskedFrameSimulator : stim::FrameSimulator<W> {
                 pauli_channel_2(inst);
                 return;
             case Kind::LOSS:
-                loss(inst, 1);
+                loss<1>(inst);
                 return;
             case Kind::LOSS2:
-                loss(inst, 2);
+                loss<2>(inst);
                 return;
             case Kind::LOSS_ALL:
-                loss(inst, inst.targets.size());
+                loss<0>(inst);
                 return;
             case Kind::HERALDED:
                 heralded(inst);
@@ -558,9 +558,11 @@ struct MaskedFrameSimulator : stim::FrameSimulator<W> {
     /// of a Bernoulli trial per (group, shot) this drops Poisson(n λ) uniformly random hits, λ = -ln(1 - p):
     /// each (group, shot) is then hit at least once, independently, with probability 1 - e^-λ = p exactly,
     /// and a hit costs one random integer instead of a logarithm (the cost of a geometric gap).
-    void loss(const stim::CircuitInstruction &inst, size_t group) {
+    template <size_t GROUP>  // 0: all targets.  A compile-time group keeps I_ERROR[loss]'s hit loop a single store.
+    void loss(const stim::CircuitInstruction &inst) {
         const double p = inst.args[0];
         const auto &targets = inst.targets;
+        const size_t group = GROUP ? GROUP : targets.size();
         if (!(p > 0) || targets.empty()) {
             return;
         }
