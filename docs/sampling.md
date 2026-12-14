@@ -19,19 +19,26 @@ r.detectors.shape    # (1000000, ceil(num_detectors / 8))
 
 ## Circuits
 
-The input is a `stim.Circuit`. `compile_sampler` flattens it, so `REPEAT` blocks are allowed. Two tagged `I_ERROR`
-instructions add loss and reload. Stim parses both and treats them as no-ops.
+The input is a `stim.Circuit`. `compile_sampler` flattens it, so `REPEAT` blocks are allowed. Three tagged
+instructions add loss, reload, and loss checks. Stim parses them and treats the first two as no-ops and the third as
+an erasure that never happens.
 
 | Instruction | Meaning |
 | --- | --- |
 | `I_ERROR[loss](p) q...` | Each atom `q` is lost with probability `p`. |
 | `I_ERROR[reload](p) q...` | Each empty slot `q` gets a fresh atom in \|0> with probability `p` (default 1). A present atom is left alone. |
+| `HERALDED_ERASE[herald_loss_event](0) q...` | Adds one measurement per target: 1 if `q` is lost at this point, 0 if it is present. Its herald is 0. The probability must be 0. |
+
+A loss check is Clifft's `HERALD_LOSS_EVENT`. Stim counts its bits as measurements, so `DETECTOR` and
+`OBSERVABLE_INCLUDE` can read them, and its noiseless reference sample reads them as 0. Stim's
+`circuit.detector_error_model()` raises on a circuit with loss checks unless you pass
+`approximate_disjoint_errors=True`. Sinter already passes it.
 
 Both routes give a lost atom the same semantics (gate drop):
 
 - A single-qubit gate or noise channel on a lost atom has no effect.
 - A two-qubit gate, `DEPOLARIZE2`, or `PAULI_CHANNEL_2` with a lost operand is dropped. The present partner is unchanged.
-- A measurement of a lost atom returns a uniformly random bit, and its herald is 1.
+- A measurement of a lost atom follows the `readout` argument of `compile_sampler`. By default it returns a uniformly random bit, and its herald is 1.
 - `R`, `RX`, `RY`, and the reset part of `MR`, `MRX`, and `MRY` do not restore a lost atom. Only `I_ERROR[reload]` does.
 
 Supported operations:
@@ -41,17 +48,18 @@ Supported operations:
 - `R`, `RX`, `RY`, `M`, `MX`, `MY`, `MR`, `MRX`, and `MRY`, with an optional flip probability and inverted targets (`M !q`).
 - `MPAD`, `DETECTOR`, `OBSERVABLE_INCLUDE`, `QUBIT_COORDS`, `SHIFT_COORDS`, and `TICK`.
 
-A tag other than `loss` or `reload` on `I_ERROR`, `II_ERROR`, `MPAD`, `HERALDED_ERASE`, or
-`HERALDED_PAULI_CHANNEL_1` raises `ValueError`, so a misspelled marker such as `I_ERROR[los]` cannot run a
+A tag other than `I_ERROR[loss]`, `I_ERROR[reload]`, or `HERALDED_ERASE[herald_loss_event]` on `I_ERROR`,
+`II_ERROR`, `MPAD`, `HERALDED_ERASE`, or `HERALDED_PAULI_CHANNEL_1` raises `ValueError`, so a misspelled marker such as `I_ERROR[los]` cannot run a
 loss-free simulation. Tags on other instructions, such as `CX[noiseless]`, are allowed and ignored.
 
-`compile_sampler` raises `ValueError` on anything else, including `MPP`, `HERALDED_ERASE`, classically controlled
+`compile_sampler` raises `ValueError` on anything else, including `MPP`, an untagged `HERALDED_ERASE`, classically controlled
 gates (`CX rec[-1] q`), and sweep bits. The check is `ellis.frame.validate`.
 
 ## `ellis.compile_sampler`
 
 ```python
-ellis.compile_sampler(circuit, *, method="auto", certificate=None, certify_options=None, seed=None) -> Sampler
+ellis.compile_sampler(circuit, *, method="auto", certificate=None, certify_options=None, seed=None,
+                      readout=ellis.Readout()) -> Sampler
 ```
 
 | Parameter | Meaning |
@@ -61,6 +69,21 @@ ellis.compile_sampler(circuit, *, method="auto", certificate=None, certify_optio
 | `certificate` | A `Certificate` from `ellis.certify.certify`. With `method="auto"`, it replaces the certify step. |
 | `certify_options` | Keyword arguments for `certify` when `method="auto"` and `certificate` is `None`. `model` defaults to `MARKED`. |
 | `seed` | Seed of the sampler's random stream. `None` draws one from the OS. |
+| `readout` | An `ellis.Readout`: what a measurement of a lost atom records. |
+
+### `ellis.Readout`
+
+```python
+ellis.Readout(lost=(0.0, 0.0, 1.0))
+```
+
+A frozen dataclass. `lost` holds three probabilities that sum to 1: the readout of a lost atom records 0, records
+1, or is heralded. A heralded readout records a uniformly random bit and sets its herald. The other two set no
+herald. Any other triple raises `ValueError`. The default is the heralded coin. For example,
+`Readout(lost=(1, 0, 0))` reads every lost atom as 0 with no herald, so only a loss check can tell the loss apart.
+`lost` is the classifier column of Clifft's `lost` level.
+
+The readout does not change certification: a lost readout's bit never depends on the circuit's state.
 
 ### Routing
 
@@ -103,6 +126,7 @@ b = ellis.compile_sampler(circuit, certificate=cert, seed=2)
 | `method` | `"frame"` or `"clifft"`. |
 | `reason` | Why `compile_sampler` chose the route, for example `"one reference proven exact by frame-css"` or `"certify verdict 'contextual' (exact-search): no reference is proven exact"`. |
 | `certificate` | The `Certificate` used for routing, or `None` when `method` was `"frame"` or `"clifft"`. |
+| `readout` | The `Readout` the sampler uses. |
 | `num_qubits`, `num_measurements`, `num_detectors`, `num_observables` | Sizes of the flattened circuit. |
 | `sample(shots, *, bit_packed=False, threads=1)` | Returns a `SampleResult` for `shots` shots. |
 
@@ -116,10 +140,10 @@ A frozen dataclass with four NumPy arrays. Row `s` of each array belongs to shot
 
 | Field | Columns | Value |
 | --- | --- | --- |
-| `measurements` | one per measurement, in record order | The measured bit. A lost readout is a uniformly random bit. |
+| `measurements` | one per measurement, in record order | The measured bit. A lost readout follows the `Readout`. A loss check is 1 where its atom is lost. |
 | `detectors` | one per `DETECTOR` | 1 when the detector's parity differs from its value in Stim's noiseless reference sample, as in Stim's detector sampler. |
 | `observables` | one per observable index | 1 when the observable differs from its value in Stim's noiseless reference sample. |
-| `heralds` | one per measurement, same as `measurements` | 1 when that measurement read a lost atom. |
+| `heralds` | one per measurement, same as `measurements` | 1 when that measurement read a lost atom and the `Readout` heralded it. |
 
 Array layout:
 
@@ -132,8 +156,9 @@ Facts about `heralds`:
 
 - A herald marks a measurement, not a loss event. An atom that is lost and never measured again sets no herald. An atom measured three times while lost sets three.
 - After a successful reload, later measurements of the atom have herald 0.
-- `MPAD` columns always have herald 0.
+- `MPAD` and loss-check columns always have herald 0.
 - `measurements[heralds]` is the set of placeholder bits.
+- With a `Readout` that does not always herald, some lost readouts have herald 0. A loss check right before the readout tells them apart.
 
 ## Routes
 
@@ -150,15 +175,59 @@ The Clifft route uses `clifft.noncomp` 0.13.0 in `execution="online"` mode, whic
 circuit one shot at a time, so it needs no reference. `ellis-qec` depends on `clifft>=0.13,<0.14`, so Clifft is
 installed with ELLIS.
 
-`ellis._clifft` translates the circuit before handing it to Clifft:
+`ellis._clifft` translates the circuit with `ellis.to_clifft` before handing it to Clifft:
 
 - `I_ERROR[loss](p)` becomes `LOSS(p)`.
+- `HERALDED_ERASE[herald_loss_event](0)` becomes `HERALD_LOSS_EVENT`.
 - `I_ERROR[reload](p)` becomes a named `LEVEL_TRANSITION` that moves the `lost` level to `g` with probability `p`. All other entries of the transition matrix are 0. In Clifft a diagonal 1 is a jump onto the same level, which would collapse a present atom.
 - Tags are removed from other instructions, because Clifft accepts tags only on `LEVEL_TRANSITION`.
-- The model uses the classifier `[[1,0,0,0,0], [0,1,0,0,0], [0,0,1,1,1]]`, whose third row heralds a readout of a leaked or lost level, and `reset_restores_lost=False`.
+- The model uses the classifier `[[1,0,0,0,p0], [0,1,0,0,p1], [0,0,1,1,herald]]`, with `(p0, p1, herald)` from the `Readout`. The third row heralds a readout of a leaked level. The model sets `reset_restores_lost=False`.
 
 Clifft reports raw detector and observable parities. `ellis._clifft` XORs them with constants computed once from
 Stim, so both routes report the same convention.
+
+## `ellis.to_clifft` and `ellis.from_clifft`
+
+```python
+text, model_kwargs = ellis.to_clifft(circuit, readout=ellis.Readout())
+circuit, readout = ellis.from_clifft(text, **model_kwargs)
+```
+
+`to_clifft` returns Clifft text and the keyword arguments of `clifft.noncomp.Model`, so
+`noncomp.Model(**model_kwargs)` builds the model. `from_clifft` takes the same keyword arguments. Both directions
+exchange keyword arguments rather than a `Model`, because a built `Model` keeps its transitions, classifier, and
+initial state in C++, where Python cannot read them back.
+
+`to_clifft` writes the same text and model as the Clifft route above. It flattens `REPEAT` blocks and drops tags
+other than ELLIS's markers.
+
+`from_clifft` reads Clifft text that ELLIS can sample exactly:
+
+| Clifft | ELLIS |
+| --- | --- |
+| `LOSS(p) q` | `I_ERROR[loss](p) q` |
+| `HERALD_LOSS_EVENT q` | `HERALDED_ERASE[herald_loss_event](0) q` |
+| `LEVEL_TRANSITION[name] q`, with `T[lost][g] = T[lost][e] = p` and every other entry 0 | `I_ERROR[loss](p) q` |
+| `LEVEL_TRANSITION[name] q`, with `T[g][lost] = p` and every other entry 0 | `I_ERROR[reload](p) q` |
+| a transition whose key names a gate, such as `"CZ"` | the marker after every such gate, on its targets |
+| `initial_state` with weight only on `g` and `lost` | `I_ERROR[loss](p_lost)` on every qubit at the start |
+| `reset_restores_lost=True` | `I_ERROR[reload]` before every reset; `MR`, `MRX`, and `MRY` split into readout, reload, and reset |
+| the classifier's `lost` column | the returned `Readout` |
+
+`from_clifft` raises `ValueError`, naming the construct and its line where it has one, on:
+
+- `LEAKAGE`, `LEAKAGE_INTERACTION`, `HERALD_LEAKAGE_EVENT`, `READOUT_NOISE`, and `EXP_VAL`.
+- Non-Clifford gates, and anything else Stim cannot parse.
+- A transition matrix of any other shape, a transition the model does not define, and an `initial_state` with weight on `e` or a leaked level.
+- A classifier whose `g` or `e` column is not the identity (readout confusion).
+- A nonzero `gate_partner_effects` entry, and any `interactions`.
+- Loss in a circuit with readouts but no classifier, as Clifft itself does.
+- Anything `ellis.frame.validate` rejects, such as `MPP` or classically controlled gates.
+
+It also raises wherever `noncomp.Model(**model_kwargs)` raises, because it builds the model first.
+
+`ellis.from_clifft(*ellis.to_clifft(circuit, readout))` returns the flattened circuit and the readout. The circuit
+loses tags other than ELLIS's markers, and `I_ERROR[reload](1)` comes back as `I_ERROR[reload]`.
 
 ## Performance
 
@@ -181,17 +250,19 @@ about 4000 kshots/s.
 The C++ engine without certify or routing. The tests and `tools/bench/bench_frame.py` use it directly.
 
 ```python
-ellis._core.MaskFrameSampler(circuit, *, reference=None, seed=None, batch_size=0, simd_width=0)
+ellis._core.MaskFrameSampler(circuit, *, reference=None, seed=None, batch_size=0, simd_width=0,
+                             lost_readout=(0, 0, 1))
 ```
 
 | Member | Meaning |
 | --- | --- |
 | `reference` (argument) | The shared reference record, `num_measurements` bits. `None` uses Stim's reference sample of the circuit without loss markers and without Pauli gates. |
 | `batch_size` (argument) | Shots per batch, a power of two at least the SIMD width. 0 picks the largest batch, up to 2048, whose frame fits in 512 KB. |
+| `lost_readout` (argument) | `Readout.lost`: the probabilities that a lost readout records 0, records 1, or is heralded. |
 | `simd_width` (argument) | A width in `ellis._core.SIMD_WIDTHS`: 256, 128 and 64 with AVX2, 128 and 64 with SSE2, 64 on arm64. 0 picks the widest. |
 | `sample(shots, *, bit_packed=False, threads=1)` | Returns `(measurements, detectors, observables, heralds)`. |
 | `batch_size` (property) | The batch size in use. |
-| `reference`, `num_qubits`, `num_measurements`, `num_detectors`, `num_observables`, `num_instructions`, `simd_width` | Read-only properties. |
+| `reference`, `lost_readout`, `num_qubits`, `num_measurements`, `num_detectors`, `num_observables`, `num_instructions`, `simd_width` | Read-only properties. |
 
 Results depend on `seed`, `batch_size`, and `simd_width`, and not on `threads`.
 

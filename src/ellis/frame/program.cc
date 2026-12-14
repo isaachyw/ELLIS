@@ -1,5 +1,6 @@
 #include "ellis/frame/program.h"
 
+#include <cmath>
 #include <stdexcept>
 #include <string>
 
@@ -17,6 +18,14 @@ bool is_loss(const stim::CircuitInstruction &inst) {
 
 bool is_reload(const stim::CircuitInstruction &inst) {
     return inst.gate_type == GateType::I_ERROR && inst.tag == "reload";
+}
+
+bool is_loss_check(const stim::CircuitInstruction &inst) {
+    return inst.gate_type == GateType::HERALDED_ERASE && inst.tag == "herald_loss_event";
+}
+
+bool is_marker(const stim::CircuitInstruction &inst) {
+    return is_loss(inst) || is_reload(inst) || is_loss_check(inst);
 }
 
 /// The placeholder instructions on which only ELLIS's own tags are allowed (ellis.frame.TAG_CHECKED).
@@ -122,6 +131,12 @@ bool classify(const stim::CircuitInstruction &inst, Kind &kind) {
         case GateType::MPAD:
             kind = Kind::MPAD;
             return true;
+        case GateType::HERALDED_ERASE:
+            if (!is_loss_check(inst)) {
+                return false;
+            }
+            kind = Kind::LOSS_CHECK;
+            return true;
         case GateType::DEPOLARIZE2:
             kind = Kind::DEPOLARIZE2;
             return true;
@@ -135,8 +150,13 @@ bool classify(const stim::CircuitInstruction &inst, Kind &kind) {
 
 }  // namespace
 
-Program compile(const stim::Circuit &circuit, const uint8_t *reference) {
+Program compile(const stim::Circuit &circuit, const uint8_t *reference, LostReadout lost_readout) {
+    const auto &r = lost_readout;
+    if (!(r.p0 >= 0 && r.p1 >= 0 && r.herald >= 0) || std::abs(r.p0 + r.p1 + r.herald - 1) > 1e-9) {
+        throw std::invalid_argument("the lost readout (p0, p1, herald) must be probabilities that sum to 1");
+    }
     Program prog;
+    prog.lost_readout = lost_readout;
     prog.circuit = circuit.flattened();
     prog.stats = prog.circuit.compute_stats();
     const auto &ops = prog.circuit.operations;
@@ -148,7 +168,7 @@ Program compile(const stim::Circuit &circuit, const uint8_t *reference) {
     prog.kinds.reserve(ops.size());
     for (size_t k = 0; k < ops.size(); k++) {
         const auto &inst = ops[k];
-        if (!inst.tag.empty() && is_tag_checked(inst.gate_type) && !is_loss(inst) && !is_reload(inst)) {
+        if (!inst.tag.empty() && is_tag_checked(inst.gate_type) && !is_marker(inst)) {
             reject(k, inst, "unknown tag `" + std::string(inst.tag) + "` on `" +
                                 std::string(stim::GATE_DATA[inst.gate_type].name) + "`");
         }
@@ -161,6 +181,9 @@ Program compile(const stim::Circuit &circuit, const uint8_t *reference) {
         }
         if (kind == Kind::RELOAD && inst.args.size() > 1) {
             reject(k, inst, "`I_ERROR[reload]` takes at most one probability");
+        }
+        if (kind == Kind::LOSS_CHECK && !(inst.args.size() == 1 && inst.args[0] == 0)) {
+            reject(k, inst, "`HERALDED_ERASE[herald_loss_event]` takes the probability 0");
         }
         const bool annotation = inst.gate_type == GateType::DETECTOR || inst.gate_type == GateType::OBSERVABLE_INCLUDE;
         std::vector<uint64_t> records;
@@ -190,7 +213,9 @@ Program compile(const stim::Circuit &circuit, const uint8_t *reference) {
             prog.reference[i] = reference[i] != 0;
         }
     } else {
-        stim::Circuit stripped;  // loss, reload and Pauli gates removed; Pauli gates live in the frame instead
+        // Loss and reload markers and Pauli gates removed (Pauli gates live in the frame instead).  A loss check
+        // stays: Stim's reference reads its slots as 0, the value the engine XORs with the lost bit.
+        stim::Circuit stripped;
         for (const auto &inst : ops) {
             if (!is_loss(inst) && !is_reload(inst) && !is_pauli_gate(inst.gate_type)) {
                 stripped.safe_append(inst);

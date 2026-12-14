@@ -95,7 +95,7 @@ def certify(
     workers > 1 computes the search's constraints in that many processes.
     spot_check optionally checks up to that many loss patterns after a static proof without gauge corrections;
     zero skips these additional checks."""
-    circuit = circuit.flattened()
+    given, circuit = circuit, mf.lower_loss_checks(circuit)
     model = circuit_model(circuit) if model is None else model
 
     def family(**kw):
@@ -104,7 +104,7 @@ def certify(
     fc = frame_css(circuit, model)
     if fc.verdict == "outside-assumptions":
         return Certificate("outside-assumptions", "scope", notes=list(fc.reasons), model=model)
-    mf.validate(circuit)
+    mf.validate(given)
     if fc.proven:
         cert = Certificate("proven", "frame-css", fc.reference, notes=list(fc.reasons), model=model)
         if spot_check:

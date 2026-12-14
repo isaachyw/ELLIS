@@ -8,7 +8,7 @@ from ellis.certify import Certificate, LossModel, certify
 from ellis.check_exact import mark_losses, same_distribution
 from ellis.noise import surface_memory
 from ellis.sampler import route
-from test_frame import close, random_circuit, random_losses
+from test_frame import close, random_circuit, random_losses, with_loss_checks
 
 import ellis
 from ellis import _clifft
@@ -128,6 +128,7 @@ def frame_and_clifft(c, losses, n):
     ("RX 0\nR 1 2\nCX 0 1\nCX 1 2\nCZ 0 2\nH 0\nM 0 1 2", {1: [1]}),             # gates with a lost partner
     ("R 0 1\nX 0\nI_ERROR[reload] 0\nCX 0 1\nM 0 1", {-1: [0]}),                 # reload of an atom lost from the start
     ("RX 0\nI_ERROR[reload] 0\nMX 0", {}),                                        # a present atom keeps its state
+    ("RX 0\nR 1\nCX 0 1\nHERALDED_ERASE[herald_loss_event](0) 0 1\nM 0 1", {2: [0]}),    # a loss check
 ])
 def test_frame_and_clifft_agree_exactly_on_deterministic_loss(text, losses):
     c = stim.Circuit(text)
@@ -154,6 +155,50 @@ def test_two_qubit_noise_skips_a_present_partner_of_a_lost_atom(method):
     lost = r.heralds[:, 0]
     assert not r.heralds[:, 1].any() and not r.measurements[lost, 1].any()
     assert close(r.measurements[~lost, 1].mean(), np.array(0.3 * 8 / 15), (~lost).sum())   # X or Y on qubit 1
+
+
+@pytest.mark.parametrize("method", ["auto", *METHODS])
+def test_loss_check_reads_the_loss_and_readout_sets_lost_readouts(method):
+    c = stim.Circuit("R 0 1\nI_ERROR[loss](1) 0\nHERALDED_ERASE[herald_loss_event](0) 0 1\nM 0 1")
+    r = ellis.compile_sampler(c, method=method, readout=ellis.Readout(lost=(1, 0, 0)), seed=1).sample(500)
+    assert (r.measurements == [1, 0, 0, 0]).all() and not r.heralds.any()
+
+
+def readouts_after_checks(c):
+    """(record index of the last loss check of q before the readout, or None; record index of the readout) for every
+    readout of q in `c`."""
+    last, pairs, m = {}, [], 0
+    for inst in c.flattened():
+        if inst.name == "MPAD" or stim.gate_data(inst.name).produces_measurements:
+            for t in inst.targets_copy():
+                if mf.is_loss_check(inst):
+                    last[t.value] = m
+                elif inst.name != "MPAD":
+                    pairs.append((last.get(t.value), m))
+                m += 1
+    return pairs
+
+
+@pytest.mark.parametrize("method", ["auto", *METHODS])
+def test_loss_check_is_the_herald_of_later_readouts(method):
+    c = with_loss_checks(surface_memory(3, 3, 0.01, 0.03))
+    s = ellis.compile_sampler(c, method=method, seed=5)
+    assert s.method == ("frame" if method == "auto" else method)
+    r = s.sample(4000)
+    pairs = readouts_after_checks(c)
+    assert r.heralds.any() and all(chk is not None for chk, _ in pairs[-9:])
+    for chk, m in pairs:
+        assert (r.heralds[:, m] == (r.measurements[:, chk] if chk is not None else 0)).all()
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_lost_readouts_follow_the_readout(method):
+    n, c = 40000, stim.Circuit("R 0\nI_ERROR[loss](0.5) 0\nHERALDED_ERASE[herald_loss_event](0) 0\nH 0\nM 0")
+    r = ellis.compile_sampler(c, method=method, readout=ellis.Readout((0.2, 0.5, 0.3)), seed=7).sample(n)
+    lost, m, h = r.measurements[:, 0], r.measurements[:, 1], r.heralds[:, 1]
+    assert not h[~lost].any() and close(m[~lost].mean(), np.array(0.5), (~lost).sum())
+    rates = np.array([h[lost].mean(), (m & ~h)[lost].mean(), (m & h)[lost].mean()])
+    assert close(rates, np.array([0.3, 0.5, 0.15]), lost.sum())
 
 
 @pytest.mark.parametrize("text", [

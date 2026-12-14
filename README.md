@@ -25,12 +25,17 @@ tableau reference.
 
 ## Loss instructions
 
-ELLIS reads Stim circuits and adds two tagged `I_ERROR` instructions. Stim parses both and ignores them.
+ELLIS reads Stim circuits and adds three tagged instructions. Stim parses them all.
 
 | Instruction                 | Meaning                                                                                                           |
 | --------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `I_ERROR[loss](p) q...`   | Each atom `q` is lost with probability `p`. Its later gates are dropped and its readouts become fair coins.   |
 | `I_ERROR[reload](p) q...` | Each empty slot `q` gets a fresh atom in \|0> with probability `p` (default 1). A present atom is left alone. |
+| `HERALDED_ERASE[herald_loss_event](0) q...` | Records one bit per atom `q`: 1 if it is lost at this point, 0 if not. |
+
+`compile_sampler(circuit, readout=ellis.Readout(lost=(p0, p1, herald)))` sets what a readout of a lost atom records
+instead of the heralded fair coin. `ellis.to_clifft` and `ellis.from_clifft` translate circuits to and from Clifft's
+`noncomp` text and model.
 
 A reload happens only where its marker stands. To reload at a reset, write the marker just before it:
 
@@ -103,7 +108,7 @@ The sinter adapter `ellis.sinter` is under development.
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `src/ellis/frame/`       | C++ masked frame: program compilation, `stim::FrameSimulator` with alive masks, batched sampler                                                                               |
 | `src/python/`            | `bindings.cc` (the `ellis._core_<variant>` modules), `cpu.cc` (`ellis._cpu`, which picks the variant)                                                                         |
-| `src/python/ellis/`      | `sampler` (`compile_sampler`), `_clifft` (Clifft route), `frame` (loss semantics), `certify/` (`frame_css`, `blocks`, `constraints`), `noise`, `sinter`, `gf2`, `check_exact` |
+| `src/python/ellis/`      | `sampler` (`compile_sampler`), `_clifft` (Clifft route), `translate` (`to_clifft`, `from_clifft`), `frame` (loss semantics), `certify/` (`frame_css`, `blocks`, `constraints`), `noise`, `sinter`, `gf2`, `check_exact` |
 | `tests/python/`          | tests against Stim on explicit lossy circuits and between the frame and Clifft routes; fixtures in `tests/fixtures/`                                                          |
 | `tools/`                 | `bench/bench_frame.py` (masked frame and Stim speed), `classify_lightstim.py` (certify each LightStim protocol), fixture exporters                                            |
 | `cmake/`                 | Stim fetch, compiler selection, SIMD variants                                                                                                                                 |

@@ -220,7 +220,7 @@ def frame_css(circuit: stim.Circuit, model: LossModel | None = None) -> FrameCSS
     """Decide frame-CSS for the loss model (default: circuit_model(circuit)) and build kappa."""
     model = circuit_model(circuit) if model is None else model
     res = FrameCSS("not-frame-css")
-    flat = circuit.flattened()
+    flat = mf.lower_loss_checks(circuit)
     try:
         _check_operations(flat)
         _certify(flat, model, res)

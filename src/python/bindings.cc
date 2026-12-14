@@ -3,6 +3,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <array>
 #include <random>
 #include <string>
 
@@ -67,7 +68,7 @@ struct MaskFrameSampler {
     Config config;
 
     MaskFrameSampler(const py::object &circuit, const py::object &reference, const py::object &seed, size_t batch_size,
-                     size_t simd_width)
+                     size_t simd_width, const std::array<double, 3> &lost_readout)
         : config(batch_size, simd_width, seed) {
         const stim::Circuit parsed(py::str(circuit).cast<std::string>());
         py::array_t<uint8_t, py::array::c_style | py::array::forcecast> ref;
@@ -79,7 +80,8 @@ struct MaskFrameSampler {
                     std::to_string(parsed.count_measurements()) + ")");
             }
         }
-        prog = maskframe::compile(parsed, reference.is_none() ? nullptr : ref.data());
+        prog = maskframe::compile(parsed, reference.is_none() ? nullptr : ref.data(),
+                                  {lost_readout[0], lost_readout[1], lost_readout[2]});
     }
 
     size_t batch() const {
@@ -154,9 +156,10 @@ PYBIND11_MODULE(ELLIS_MODULE_NAME, m) {
 Masked Pauli-frame sampler compiled from a Stim circuit with `I_ERROR[loss](p)` loss instructions.
 
 Each shot runs the circuit minus every operation on a qubit after it is lost: two-qubit gates (and
-DEPOLARIZE2 / PAULI_CHANNEL_2) are dropped when either operand is lost, a lost qubit's readouts are
-heralded and replaced by uniformly random placeholder bits, and `I_ERROR[reload](p)` puts a fresh |0>
-atom into an empty slot (write it before a reset to reload there).  Measurements are the frame record XOR one reference record, which is exact whenever
+DEPOLARIZE2 / PAULI_CHANNEL_2) are dropped when either operand is lost, a lost qubit's readouts follow
+lost_readout, `HERALDED_ERASE[herald_loss_event](0) q` records 1 where q is lost, and `I_ERROR[reload](p)`
+puts a fresh |0> atom into an empty slot (write it before a reset to reload there).  Measurements are the frame
+record XOR one reference record, which is exact whenever
 that reference is a valid noiseless sample of every shot's lossy circuit (see ellis.certify).
 
 Args:
@@ -166,9 +169,13 @@ Args:
     seed: seed of the sampler's random stream (None: from the OS).  Each sample call continues it.
     batch_size: shots simulated together per thread (a power of two >= the SIMD width); 0 = automatic.
     simd_width: 64, 128 or 256 bits; 0 = the widest compiled in.
+    lost_readout: (p0, p1, herald), the probabilities that a lost qubit's readout records 0, records 1, or is
+        heralded with a uniformly random placeholder bit.  Default (0, 0, 1).
 )DOC")
-        .def(py::init<const py::object &, const py::object &, const py::object &, size_t, size_t>(), "circuit"_a,
-             py::kw_only(), "reference"_a = py::none(), "seed"_a = py::none(), "batch_size"_a = 0, "simd_width"_a = 0)
+        .def(py::init<const py::object &, const py::object &, const py::object &, size_t, size_t,
+                      const std::array<double, 3> &>(),
+             "circuit"_a, py::kw_only(), "reference"_a = py::none(), "seed"_a = py::none(), "batch_size"_a = 0,
+             "simd_width"_a = 0, "lost_readout"_a = std::array<double, 3>{0, 0, 1})
         .def("sample", &MaskFrameSampler::sample, "shots"_a, py::kw_only(), "bit_packed"_a = false, "threads"_a = 1,
              R"DOC(Samples measurements, detection events, observable flips and heralds in one simulation pass.
 
@@ -177,6 +184,10 @@ little-endian packed bits if bit_packed.  Detection events and observable flips 
 (relative to Stim's noiseless reference sample).  heralds[s, i] is 1 when measurement i of shot s read a
 lost qubit.)DOC")
         .def_property_readonly("reference", &MaskFrameSampler::reference)
+        .def_property_readonly("lost_readout", [](const MaskFrameSampler &s) {
+            const auto &r = s.prog.lost_readout;
+            return py::make_tuple(r.p0, r.p1, r.herald);
+        })
         .def_property_readonly("num_qubits", [](const MaskFrameSampler &s) { return s.prog.stats.num_qubits; })
         .def_property_readonly("num_measurements", [](const MaskFrameSampler &s) { return s.prog.stats.num_measurements; })
         .def_property_readonly("num_detectors", [](const MaskFrameSampler &s) { return s.prog.stats.num_detectors; })

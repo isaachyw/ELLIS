@@ -26,7 +26,7 @@ Method = Literal["frame", "clifft"]
 class SampleResult:
     """Per-shot rows: bool (shots, n) arrays, or with bit_packed uint8 (shots, ceil(n / 8)) arrays in little-endian bit
     order (Stim's layout).  Detectors and observables are relative to Stim's noiseless reference sample, as in Stim;
-    heralds[s, i] is 1 when measurement i of shot s read a lost qubit."""
+    heralds[s, i] is 1 when measurement i of shot s read a lost qubit and the Readout heralded it."""
     measurements: np.ndarray
     detectors: np.ndarray
     observables: np.ndarray
@@ -48,23 +48,24 @@ class _Backend(Protocol):
 
 
 class _Frame:
-    def __init__(self, circuit: stim.Circuit, certificate: Certificate | None, seed: int | None):
+    def __init__(self, circuit: stim.Circuit, certificate: Certificate | None, seed: int | None, readout: mf.Readout):
         exact = certificate is not None and route(certificate)[0] == "frame"
-        self._sampler = MaskFrameSampler(circuit, reference=certificate.reference if exact else None, seed=seed)
+        self._sampler = MaskFrameSampler(circuit, reference=certificate.reference if exact else None, seed=seed,
+                                         lost_readout=readout.lost)
 
     def sample(self, shots, bit_packed, threads):
         return self._sampler.sample(shots, bit_packed=bit_packed, threads=threads)
 
 
-_BACKENDS = {"frame": _Frame, "clifft": lambda circuit, certificate, seed: _clifft.Backend(circuit, seed)}
+_BACKENDS = {"frame": _Frame, "clifft": lambda circuit, certificate, seed, readout: _clifft.Backend(circuit, seed, readout)}
 
 
 class Sampler:
     """A compiled sampler; `method` names its backend and `reason` says why it was chosen."""
 
     def __init__(self, circuit: stim.Circuit, method: Method, reason: str, certificate: Certificate | None,
-                 backend: _Backend):
-        self.method, self.reason, self.certificate = method, reason, certificate
+                 readout: mf.Readout, backend: _Backend):
+        self.method, self.reason, self.certificate, self.readout = method, reason, certificate, readout
         self.num_qubits, self.num_measurements = circuit.num_qubits, circuit.num_measurements
         self.num_detectors, self.num_observables = circuit.num_detectors, circuit.num_observables
         self._backend = backend
@@ -76,7 +77,7 @@ class Sampler:
 
 def compile_sampler(circuit: stim.Circuit, *, method: Literal["auto", "frame", "clifft"] = "auto",
                     certificate: Certificate | None = None, certify_options: dict | None = None,
-                    seed: int | None = None) -> Sampler:
+                    seed: int | None = None, readout: mf.Readout = mf.HERALDED_COIN) -> Sampler:
     """A sampler for a Clifford circuit with `I_ERROR[loss](p)` / `I_ERROR[reload](p)` markers (see ellis.frame).
 
     method="auto" routes by `certificate`, or by certify(circuit, model=MARKED, **certify_options) when none is given
@@ -85,6 +86,7 @@ def compile_sampler(circuit: stim.Circuit, *, method: Literal["auto", "frame", "
     method="frame" skips certify and uses a proven certificate's reference if given, else Stim's reference of the
     loss-free circuit, which is unverified (for speed comparisons).  method="clifft" always samples with Clifft.
     seed: seed of the sampler's random stream (None: from the OS); each sample call continues it.
+    readout: what a lost qubit's readout records (default: a heralded uniformly random bit); see ellis.frame.Readout.
     Raises ValueError for an operation outside Clifford gates, Pauli noise, resets and single-qubit measurements."""
     if method not in ("auto", *_BACKENDS):
         raise ValueError(f"method must be 'auto', 'frame' or 'clifft', not {method!r}")
@@ -96,4 +98,4 @@ def compile_sampler(circuit: stim.Circuit, *, method: Literal["auto", "frame", "
         method, reason = route(certificate)
     else:
         reason = f"method={method!r} requested"
-    return Sampler(circuit, method, reason, certificate, _BACKENDS[method](circuit, certificate, seed))
+    return Sampler(circuit, method, reason, certificate, readout, _BACKENDS[method](circuit, certificate, seed, readout))

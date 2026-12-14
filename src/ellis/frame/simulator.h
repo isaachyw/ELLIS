@@ -2,13 +2,15 @@
 //
 // Losing a qubit clears its alive bit and nothing reads its frame again.  Two-qubit gates (and their
 // DEPOLARIZE2 / PAULI_CHANNEL_2 noise) are dropped where either operand is lost, a lost qubit's readout
-// is a heralded uniformly random placeholder bit, and `I_ERROR[reload]` puts a fresh |0> atom into an empty
-// slot.  Everything else is stim::FrameSimulator's own code, unchanged: single-qubit gates and noise,
+// follows the program's LostReadout (by default a heralded uniformly random placeholder bit), a loss check
+// records the alive bit's complement, and `I_ERROR[reload]` puts a fresh |0> atom into an empty slot.
+// Everything else is stim::FrameSimulator's own code, unchanged: single-qubit gates and noise,
 // resets, detectors and observables, measurement-flip noise, the record, and the random stream.  With
 // nothing lost and no reload marker, the samples are bit-for-bit stim::FrameSimulator's for the same seed (a
 // marker draws its fresh gauge bits in every shot, so the random stream does not depend on which shots lost).
 #pragma once
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -35,7 +37,7 @@ struct MaskedFrameSimulator : stim::FrameSimulator<W> {
     const unsigned log_batch;              // the batch size is a power of two
     stim::simd_bit_table<W> alive_table;   // alive_table[q][s]: qubit q is present in shot s
     stim::simd_bit_table<W> herald_table;  // herald_table[i][s]: measurement i of shot s read a lost qubit
-    stim::simd_bits<W> scratch;            // 4 rows, for PAULI_CHANNEL_2 and reload
+    stim::simd_bits<W> scratch;            // 4 rows, for PAULI_CHANNEL_2, reload and lost readouts
     uint64_t num_results = 0;
 
     MaskedFrameSimulator(const Program &prog, size_t batch, bool keep_heralds)
@@ -119,6 +121,9 @@ struct MaskedFrameSimulator : stim::FrameSimulator<W> {
                 return;
             case Kind::RELOAD:
                 reload(inst);
+                return;
+            case Kind::LOSS_CHECK:
+                loss_check(inst);
                 return;
         }
     }
@@ -279,6 +284,17 @@ struct MaskedFrameSimulator : stim::FrameSimulator<W> {
     /// a uniformly random placeholder bit (its frame is never read again).  BASIS: 0 = X, 1 = Y, 2 = Z.
     template <int BASIS, bool RESET>
     void measure(const stim::CircuitInstruction &inst) {
+        if (prog.lost_readout.herald >= 1) {
+            measure<BASIS, RESET, true>(inst);
+        } else {
+            measure<BASIS, RESET, false>(inst);
+        }
+    }
+
+    /// COIN: the lost readout is the heralded coin, the default.  A compile-time choice, so the default loop is the
+    /// one from before Readout existed (a runtime branch here cost about 1% of throughput).
+    template <int BASIS, bool RESET, bool COIN>
+    void measure(const stim::CircuitInstruction &inst) {
         auto &record = this->m_record;
         record.reserve_noisy_space_for_results(inst, this->rng);  // measurement-flip noise
         const size_t n = words();
@@ -294,10 +310,26 @@ struct MaskedFrameSimulator : stim::FrameSimulator<W> {
             const Word *__restrict a = alive_table[q].ptr_simd;
             Word *__restrict out = record.storage[record.stored].ptr_simd;
             Word *__restrict h = keep_heralds ? herald_table[num_results].ptr_simd : nullptr;
-            for (size_t w = 0; w < n; w++) {
-                out[w] ^= (v[w] & a[w]) | a[w].andnot(r[w]);
-                if (h != nullptr) {
-                    h[w] = ~a[w];
+            if constexpr (COIN) {
+                for (size_t w = 0; w < n; w++) {
+                    out[w] ^= (v[w] & a[w]) | a[w].andnot(r[w]);
+                    if (h != nullptr) {
+                        h[w] = ~a[w];
+                    }
+                }
+            } else {
+                // Lost shots record their drawn bit exactly (no flip noise), XORed with the reference bit so
+                // that the output reads it whatever the reference.
+                draw_lost_readouts();
+                const Word *__restrict heralded = scratch.ptr_simd;
+                const Word *__restrict one = scratch.ptr_simd + n;
+                const Word ref = prog.reference[num_results] ? ~Word() : Word();
+                for (size_t w = 0; w < n; w++) {
+                    const Word bit = ((heralded[w] & r[w]) | heralded[w].andnot(one[w])) ^ ref;
+                    out[w] = ((out[w] ^ v[w]) & a[w]) | a[w].andnot(bit);
+                    if (h != nullptr) {
+                        h[w] = a[w].andnot(heralded[w]);
+                    }
                 }
             }
             record.stored++;
@@ -316,6 +348,42 @@ struct MaskedFrameSimulator : stim::FrameSimulator<W> {
                     this->x_table[q] = this->z_table[q];
                 }
             }
+        }
+    }
+
+    /// Sets every bit of the first `n` words of `row` with probability p.
+    void bernoulli(double p, Word *row, size_t n) {
+        if (p <= 0 || p >= 1) {
+            std::fill(row, row + n, p <= 0 ? Word() : ~Word());
+            return;
+        }
+        stim::biased_randomize_bits((float)p, reinterpret_cast<uint64_t *>(row), reinterpret_cast<uint64_t *>(row + n),
+                                    this->rng);
+    }
+
+    /// Scratch row 0: the lost readout is heralded (a placeholder coin); row 1: otherwise it reads 1.
+    void draw_lost_readouts() {
+        const size_t n = words();
+        const auto &ro = prog.lost_readout;
+        bernoulli(ro.herald, scratch.ptr_simd, n);
+        bernoulli(ro.p0 + ro.p1 > 0 ? ro.p1 / (ro.p0 + ro.p1) : 0, scratch.ptr_simd + n, n);
+    }
+
+    /// HERALDED_ERASE[herald_loss_event](0): records 1 where the target is lost and 0 where it is present, with no
+    /// herald.  The reference bit is XORed in, so the output reads the loss whatever the reference.
+    void loss_check(const stim::CircuitInstruction &inst) {
+        const size_t n = words();
+        for (auto t : inst.targets) {
+            Word *__restrict out = this->m_record.record_zero_result_to_edit().ptr_simd;
+            const Word *__restrict a = alive_table[t.data].ptr_simd;
+            const Word ref = prog.reference[num_results] ? ~Word() : Word();
+            for (size_t w = 0; w < n; w++) {
+                out[w] = ~a[w] ^ ref;
+            }
+            if (keep_heralds) {
+                herald_table[num_results].clear();
+            }
+            num_results++;
         }
     }
 
