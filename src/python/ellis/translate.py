@@ -12,7 +12,9 @@ a loss check `HERALD_LOSS_EVENT`, the Readout the classifier's lost column, and 
 tags only on LEVEL_TRANSITION).  Clifft -> ELLIS reads those back, and also: a transition matrix that loses g and e
 at one rate (and nothing else) as a loss marker, a transition named after a gate (a hook) as markers after every
 such gate, `initial_state` with weight only on g and lost as a loss marker on every qubit at the start, and
-`reset_restores_lost=True` as a reload marker before every reset (MR, MRX and MRY split into readout and reset).
+`reset_restores_lost=True` as a reload marker before every reset (MR, MRX and MRY split into readout and reset), and
+`LOSS_INTERACTION` and lost-status partner effects (gate_partner_effects["lost"] and interaction rules) as
+`II_ERROR[loss_interaction]` after each matching two-qubit gate.
 """
 import re
 
@@ -22,7 +24,7 @@ from clifft import noncomp
 from ellis import frame as mf
 
 G, E, LEAK_G, LEAK_E, LOST = range(5)  # Clifft's levels
-REJECTED = {"LEAKAGE", "LEAKAGE_INTERACTION", "HERALD_LEAKAGE_EVENT", "READOUT_NOISE", "EXP_VAL", "LOSS_INTERACTION"}
+REJECTED = {"LEAKAGE", "LEAKAGE_INTERACTION", "HERALD_LEAKAGE_EVENT", "READOUT_NOISE", "EXP_VAL"}
 _LINE = re.compile(r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)(?:\[([^\]]*)\])?(?:\(([^)]*)\))?(.*)$")
 
 
@@ -53,6 +55,8 @@ def to_clifft(circuit: stim.Circuit, readout: mf.Readout = mf.HERALDED_COIN) -> 
             lines.append(f"LOSS({args[0]!r}) {qs}")
         elif mf.is_loss_check(inst):
             lines.append(f"HERALD_LOSS_EVENT {qs}")
+        elif mf.is_loss_interaction(inst):
+            lines.append(f"LOSS_INTERACTION({','.join(map(repr, args))}) {qs}")
         elif mf.is_reload(inst):
             p = args[0] if args else 1.0
             lines.append(f"LEVEL_TRANSITION[{names.setdefault(p, f'reload{len(names)}')}] {qs}")
@@ -91,6 +95,8 @@ def _rewrite(text: str, markers: dict) -> str:
             code = f"{m.group(1)}I_ERROR[loss]({m.group(4)}){m.group(5)}"
         elif name == "HERALD_LOSS_EVENT":
             code = f"{m.group(1)}HERALDED_ERASE[herald_loss_event](0){m.group(5)}"
+        elif name == "LOSS_INTERACTION":
+            code = f"{m.group(1)}II_ERROR[loss_interaction]({m.group(4)}){m.group(5)}"
         elif name == "LEVEL_TRANSITION":
             key = m.group(3)
             if key not in markers:
@@ -117,7 +123,7 @@ def _parse(text: str, original: str) -> stim.Circuit:
 def from_clifft(text: str, **model_kwargs) -> tuple[stim.Circuit, mf.Readout]:
     """The ELLIS circuit and Readout of Clifft text under noncomp.Model(**model_kwargs).  Raises ValueError on
     leakage, readout noise, expectation values, non-Clifford gates, a classifier with readout confusion, a transition
-    or initial state that is not pure loss or reload, and partner effects or interaction rules; and TypeError or
+    or initial state that is not pure loss or reload, and leaked-status partner effects; and TypeError or
     ValueError where noncomp.Model itself rejects the arguments."""
     noncomp.Model(**model_kwargs)
     transitions = model_kwargs.get("transitions") or {}
@@ -129,11 +135,7 @@ def from_clifft(text: str, **model_kwargs) -> tuple[stim.Circuit, mf.Readout]:
             hooks[stim.gate_data(key).name] = markers[key]   # a key naming a gate fires after every such gate
         except (IndexError, KeyError, ValueError):
             pass
-    for status, effect in (model_kwargs.get("gate_partner_effects") or {}).items():
-        if any(effect.pauli) or effect.spread_probability:
-            raise ValueError(f"gate_partner_effects[{status!r}] has no exact ELLIS form")
-    if model_kwargs.get("interactions"):
-        raise ValueError("interaction rules have no exact ELLIS form")
+    partners = _partner_effects(model_kwargs.get("gate_partner_effects") or {}, model_kwargs.get("interactions") or ())
 
     circuit = _parse(_rewrite(text, markers), text)
     initial = model_kwargs.get("initial_state")
@@ -141,8 +143,8 @@ def from_clifft(text: str, **model_kwargs) -> tuple[stim.Circuit, mf.Readout]:
     if initial is not None and (initial[E] or initial[LEAK_G] or initial[LEAK_E]):
         raise ValueError(f"initial_state {list(initial)} has no exact ELLIS form: only g and lost may have weight")
     p_start = float(initial[LOST]) if initial is not None else 0.0
-    if hooks or restore or p_start:
-        circuit = _expand(circuit.flattened(), hooks, restore, p_start)
+    if hooks or restore or p_start or partners:
+        circuit = _expand(circuit.flattened(), hooks, restore, p_start, partners)
 
     cls = model_kwargs.get("classifier")
     if cls is None:
@@ -158,8 +160,29 @@ def from_clifft(text: str, **model_kwargs) -> tuple[stim.Circuit, mf.Readout]:
     return circuit, readout
 
 
-def _expand(flat: stim.Circuit, hooks: dict, restore: bool, p_start: float) -> stim.Circuit:
-    """Hooks as markers after their gates, reloads before resets, and the starting loss."""
+def _partner_effects(defaults, rules) -> dict:
+    """{(gate, source operand): (px, py, pz)} of every two-qubit Clifford gate, from the lost-status default and the
+    rules that override it.  Leaked-status effects, and spreading from a lost atom, have no ELLIS form."""
+    for status, effect in defaults.items():
+        if status != "lost" and (any(effect.pauli) or effect.spread_probability):
+            raise ValueError(f"gate_partner_effects[{status!r}] has no exact ELLIS form")
+    for rule in rules:
+        if rule.source_status != "lost" and (any(rule.effect.pauli) or rule.effect.spread_probability):
+            raise ValueError(f"an interaction rule with source status {rule.source_status!r} has no exact ELLIS form")
+    for effect in [defaults.get("lost")] + [r.effect for r in rules]:
+        if effect is not None and effect.spread_probability:
+            raise ValueError("spreading from a lost atom has no exact ELLIS form")
+    default = tuple(float(x) for x in defaults["lost"].pauli) if "lost" in defaults else (0.0, 0.0, 0.0)
+    out = {(g, s): default for g in mf.UNITARY_2Q for s in (0, 1)}
+    for rule in rules:
+        if rule.source_status == "lost":
+            out[(stim.gate_data(rule.gate).name, rule.source_operand)] = tuple(float(x) for x in rule.effect.pauli)
+    return {key: pauli for key, pauli in out.items() if any(pauli)}
+
+
+def _expand(flat: stim.Circuit, hooks: dict, restore: bool, p_start: float, partners: dict) -> stim.Circuit:
+    """Partner effects and hooks as markers after their gates (in Clifft's order), reloads before resets, and the
+    starting loss."""
     lines = [f"I_ERROR[loss]({p_start!r}) " + " ".join(map(str, range(flat.num_qubits)))] if p_start else []
     for inst in flat:
         name, text = inst.name, str(inst)
@@ -173,6 +196,11 @@ def _expand(flat: stim.Circuit, hooks: dict, restore: bool, p_start: float) -> s
                 lines += [f"{head} {tt}", f"I_ERROR[reload] {t.value}", f"R{basis} {t.value}"]
         else:
             lines.append(text)
+        for source in (0, 1):
+            if (name, source) in partners:
+                pairs = zip(inst.targets_copy()[source::2], inst.targets_copy()[1 - source::2])
+                args = ",".join(map(repr, partners[(name, source)]))
+                lines.append(f"II_ERROR[loss_interaction]({args}) " + " ".join(f"{a.value} {b.value}" for a, b in pairs))
         if name in hooks:
             lines.append(f"{hooks[name]} {qs}")
     return stim.Circuit("\n".join(lines))

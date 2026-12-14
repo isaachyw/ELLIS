@@ -125,6 +125,9 @@ struct MaskedFrameSimulator : stim::FrameSimulator<W> {
             case Kind::LOSS_CHECK:
                 loss_check(inst);
                 return;
+            case Kind::LOSS_INTERACTION:
+                loss_interaction(inst);
+                return;
         }
     }
 
@@ -450,6 +453,55 @@ struct MaskedFrameSimulator : stim::FrameSimulator<W> {
                 for (size_t w = 0; w < n; w++) {
                     const Word m = a1[w] & a2[w];
                     rows[j][w] = (rows[j][w] & m) | m.andnot(saved[j * n + w]);
+                }
+            }
+        }
+    }
+
+    /// II_ERROR[loss_interaction](px, py, pz) src dst: X, Y or Z on dst with probabilities px, py, pz, in shots where
+    /// src is lost and dst is present (Clifft's LOSS_INTERACTION).  The masked (pair, shot)s are a Bernoulli sequence
+    /// walked with geometric gaps, so the cost follows the hits; with nothing lost no random number is drawn and the
+    /// random stream is stim::FrameSimulator's.
+    void loss_interaction(const stim::CircuitInstruction &inst) {
+        const double px = inst.args[0], py = inst.args[1], total = inst.args[0] + inst.args[1] + inst.args[2];
+        if (!(total > 0)) {
+            return;
+        }
+        std::uniform_real_distribution<double> unit(0, 1);
+        const double log_miss = total < 1 ? std::log1p(-total) : 0;
+        auto gap = [&]() -> uint64_t {  // masked shots skipped before the next hit
+            if (total >= 1) {
+                return 0;
+            }
+            const double g = std::log1p(-unit(this->rng)) / log_miss;
+            return g < 1e18 ? (uint64_t)g : UINT64_MAX;
+        };
+        uint64_t skip = gap();
+        auto walk = [&](uint64_t m, size_t dst, size_t first_shot) {  // m: masked shots first_shot + 0..63
+            for (uint64_t c = (uint64_t)std::popcount(m); skip < c; c = (uint64_t)std::popcount(m)) {
+                for (; skip > 0; skip--) {
+                    m &= m - 1;
+                }
+                const size_t shot = first_shot + (size_t)std::countr_zero(m);
+                m &= m - 1;
+                const double v = unit(this->rng) * total;
+                this->x_table[dst][shot] ^= v < px + py;
+                this->z_table[dst][shot] ^= v >= px;
+                skip = gap();
+            }
+            skip -= (uint64_t)std::popcount(m);
+        };
+        for (size_t k = 0; k < inst.targets.size(); k += 2) {
+            const size_t dst = inst.targets[k + 1].data;
+            const Word *a_src = alive_table[inst.targets[k].data].ptr_simd, *a_dst = alive_table[dst].ptr_simd;
+            for (size_t w = 0; w < words(); w++) {
+                const Word masked = a_src[w].andnot(a_dst[w]);
+                if (masked) {
+                    uint64_t lanes[W / 64];
+                    std::memcpy(lanes, &masked, sizeof(lanes));
+                    for (size_t j = 0; j < W / 64; j++) {
+                        walk(lanes[j], dst, (w * (W / 64) + j) * 64);
+                    }
                 }
             }
         }

@@ -138,8 +138,8 @@ def test_frame_and_clifft_agree_exactly_on_deterministic_loss(text, losses):
 
 def test_frame_and_clifft_agree_exactly_on_random_circuits():
     rng = np.random.default_rng(31)
-    for t in range(60):
-        c = random_circuit(rng, reload_markers=t % 3 == 0)
+    for t in range(90):
+        c = random_circuit(rng, reload_markers=t % 3 == 0, partner_noise=t % 2 == 0)
         if t % 2:
             c, _ = fo.reload_at_resets(c)
         losses = random_losses(rng, c, 1, 4)
@@ -189,6 +189,27 @@ def test_loss_check_is_the_herald_of_later_readouts(method):
     assert r.heralds.any() and all(chk is not None for chk, _ in pairs[-9:])
     for chk, m in pairs:
         assert (r.heralds[:, m] == (r.measurements[:, chk] if chk is not None else 0)).all()
+
+
+@pytest.mark.parametrize("method", ["auto", *METHODS])
+def test_lost_partner_pauli_flips_the_present_partner(method):
+    c = stim.Circuit("R 0 1\nI_ERROR[loss](1) 0\nCZ 0 1\nII_ERROR[loss_interaction](1, 0, 0) 0 1\nM 1")
+    assert ellis.compile_sampler(c, method=method, seed=1).sample(300).measurements.all()
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_partner_noise_rates(method):
+    n = 40000
+    c = stim.Circuit("R 0 1 2\nI_ERROR[loss](0.5) 0\nII_ERROR[loss_interaction](0.2, 0.1, 0.3) 0 1 1 0\n"
+                     "E(0.3) X0 X2\nELSE_CORRELATED_ERROR(0.5) X1 X2\nM 0 1 2")
+    r = ellis.compile_sampler(c, method=method, seed=8).sample(n)
+    lost = r.heralds[:, 0]
+    assert not r.heralds[:, 1:].any()
+    flips = np.array([r.measurements[lost, 1].mean(), r.measurements[~lost, 1].mean(), r.measurements[:, 2].mean()])
+    x1 = 0.3   # X or Y from the partner Pauli, on qubit 1 where qubit 0 is lost
+    e = 0.5 * 0.7
+    expected = np.array([x1 * (1 - e) + (1 - x1) * e, e, 0.3 + e])
+    assert close(flips, expected, min(lost.sum(), (~lost).sum()))
 
 
 @pytest.mark.parametrize("method", METHODS)

@@ -24,8 +24,12 @@ bool is_loss_check(const stim::CircuitInstruction &inst) {
     return inst.gate_type == GateType::HERALDED_ERASE && inst.tag == "herald_loss_event";
 }
 
+bool is_loss_interaction(const stim::CircuitInstruction &inst) {
+    return inst.gate_type == GateType::II_ERROR && inst.tag == "loss_interaction";
+}
+
 bool is_marker(const stim::CircuitInstruction &inst) {
-    return is_loss(inst) || is_reload(inst) || is_loss_check(inst);
+    return is_loss(inst) || is_reload(inst) || is_loss_check(inst) || is_loss_interaction(inst);
 }
 
 /// The placeholder instructions on which only ELLIS's own tags are allowed (ellis.frame.TAG_CHECKED).
@@ -50,8 +54,10 @@ bool classify(const stim::CircuitInstruction &inst, Kind &kind) {
         case GateType::SHIFT_COORDS:
         case GateType::I:
         case GateType::II:
-        case GateType::II_ERROR:
             kind = Kind::SKIP;
+            return true;
+        case GateType::II_ERROR:
+            kind = is_loss_interaction(inst) ? Kind::LOSS_INTERACTION : Kind::SKIP;
             return true;
         case GateType::I_ERROR:
             kind = is_loss(inst) ? Kind::LOSS : is_reload(inst) ? Kind::RELOAD : Kind::SKIP;
@@ -85,6 +91,10 @@ bool classify(const stim::CircuitInstruction &inst, Kind &kind) {
         case GateType::Z_ERROR:
         case GateType::DEPOLARIZE1:
         case GateType::PAULI_CHANNEL_1:
+        // Correlated errors: a term on a lost target flips a frame nothing reads again (a reload overwrites it),
+        // so the terms apply to present targets only and the chain's decisions do not depend on loss (Clifft's rule).
+        case GateType::E:
+        case GateType::ELSE_CORRELATED_ERROR:
             kind = Kind::STIM;
             return true;
         case GateType::X:
@@ -181,6 +191,11 @@ Program compile(const stim::Circuit &circuit, const uint8_t *reference, LostRead
         }
         if (kind == Kind::RELOAD && inst.args.size() > 1) {
             reject(k, inst, "`I_ERROR[reload]` takes at most one probability");
+        }
+        if (kind == Kind::LOSS_INTERACTION &&
+            !(inst.args.size() == 3 && inst.args[0] >= 0 && inst.args[1] >= 0 && inst.args[2] >= 0 &&
+              inst.args[0] + inst.args[1] + inst.args[2] <= 1)) {
+            reject(k, inst, "`II_ERROR[loss_interaction]` takes three probabilities (px, py, pz) with sum at most 1");
         }
         if (kind == Kind::LOSS_CHECK && !(inst.args.size() == 1 && inst.args[0] == 0)) {
             reject(k, inst, "`HERALDED_ERASE[herald_loss_event]` takes the probability 0");

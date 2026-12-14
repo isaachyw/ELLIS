@@ -33,7 +33,7 @@ def lossy_circuits():
     rng = np.random.default_rng(5)
     out = [surface_memory(3, 3, 1e-3, 1e-2), with_loss_checks(surface_memory(3, 3, 1e-3, 1e-2))]
     for t in range(20):
-        c = random_circuit(rng, reload_markers=True, loss_checks=t % 2 == 0)
+        c = random_circuit(rng, reload_markers=True, loss_checks=t % 2 == 0, partner_noise=t % 3 == 0)
         out.append(stim.Circuit("\n".join(
             str(inst) + (f"\nI_ERROR[loss](0.25) {inst.targets_copy()[0].value}" if rng.random() < 0.3 and
                          inst.targets_copy() and inst.targets_copy()[0].is_qubit_target else "") for inst in c)))
@@ -86,6 +86,9 @@ BELL = "RX 0\nR 1\nCX 0 1\nLOSS(0.3) 0\nHERALD_LOSS_EVENT 0\nCZ 0 1\nH 0\nMX 1\n
     {"classifier": CLASSIFY, "reset_restores_lost": True},
     {"classifier": CLASSIFY, "transitions": {"CZ": lose(0.2)}},
     {"classifier": CLASSIFY, "initial_state": [0.8, 0, 0, 0, 0.2]},
+    {"classifier": CLASSIFY, "transitions": {"CX": lose(0.3)}, "gate_partner_effects": {"lost": noncomp.PartnerEffect(pauli=(0.1, 0.2, 0.3))},
+     "interactions": [noncomp.InteractionRule(gate="CZ", source_operand=1, source_status="lost",
+                                              effect=noncomp.PartnerEffect(pauli=(0.5, 0, 0)))]},
 ])
 def test_from_clifft_samples_like_clifft(kwargs):
     n = 40000
